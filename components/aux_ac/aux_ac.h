@@ -1684,7 +1684,6 @@ namespace esphome
                 _debugMsg(F("Sender: sending packet."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
                 _ac_serial->write_array(pktToSend->data, pktToSend->bytesLoaded);
-                _ac_serial->flush();
 
                 _debugPrintPacket(pktToSend, ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
                 _debugMsg(F("Sender: %u bytes sent (%u ms)."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, pktToSend->bytesLoaded, millis() - pktToSend->msec);
@@ -2095,6 +2094,18 @@ namespace esphome
                 return true;
             }
 
+            // проверяет, является ли пакет несанкционированным периодическим статусом (0x20..0x2F кроме 0x21)
+            bool _isUnsolicitedPeriodicPacket(const packet_t &pkt) const
+            {
+                return (pkt.header != nullptr &&
+                        pkt.header->packet_type == AC_PTYPE_INFO &&
+                        pkt.body != nullptr &&
+                        pkt.header->body_length >= 2 &&
+                        pkt.body[0] == 0x01 &&
+                        pkt.body[1] >= 0x20 && pkt.body[1] <= 0x2F &&
+                        pkt.body[1] != AC_CMD_STATUS_BIG);
+            }
+
             // проверка ответа на запрос маленького статусного пакета
             bool sq_controlSmallStatus()
             {
@@ -2102,8 +2113,8 @@ namespace esphome
                 if (_inPacket.bytesLoaded == 0)
                     return true;
 
-                // Пинги игнорируем
-                if (_inPacket.header->packet_type == AC_PTYPE_PING)
+                // Пинги и периодические пакеты игнорируем
+                if (_inPacket.header->packet_type == AC_PTYPE_PING || _isUnsolicitedPeriodicPacket(_inPacket))
                     return true;
 
                 // сохраняем полученный пакет в последовательность, чтобы на возможных следующих шагах с ним можно было работать
@@ -2167,8 +2178,8 @@ namespace esphome
                 if (_inPacket.bytesLoaded == 0)
                     return true;
 
-                // Пинги игнорируем
-                if (_inPacket.header->packet_type == AC_PTYPE_PING)
+                // Пинги и периодические пакеты игнорируем
+                if (_inPacket.header->packet_type == AC_PTYPE_PING || _isUnsolicitedPeriodicPacket(_inPacket))
                     return true;
 
                 // сохраняем полученный пакет в последовательность, чтобы на возможных следующих шагах с ним можно было работать
@@ -2232,8 +2243,8 @@ namespace esphome
                 if (_inPacket.bytesLoaded == 0)
                     return true;
 
-                // Пинги игнорируем
-                if (_inPacket.header->packet_type == AC_PTYPE_PING)
+                // Пинги и периодические пакеты игнорируем
+                if (_inPacket.header->packet_type == AC_PTYPE_PING || _isUnsolicitedPeriodicPacket(_inPacket))
                     return true;
 
                 // сохраняем полученный пакет в последовательность, чтобы на возможных следующих шагах с ним можно было работать
