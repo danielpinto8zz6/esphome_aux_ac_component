@@ -159,6 +159,8 @@ namespace esphome
 // но встретилось исключение Royal Clima (как минимум, модель CO-D xxHNI) - у них 35 байт
 // поэтому буффер увеличен
 #define AC_BUFFER_SIZE 35
+#define AC_CRC_SIZE 2
+#define AC_MAX_BODY_SIZE (AC_BUFFER_SIZE - AC_HEADER_SIZE - AC_CRC_SIZE)
 
 // типы пакетов
 // https://github.com/GrKoR/AUX_HVAC_Protocol#packet_types
@@ -183,7 +185,7 @@ namespace esphome
 
         // заголовок пакета
         // https://github.com/GrKoR/AUX_HVAC_Protocol#packet_header
-        struct packet_header_t
+        struct __attribute__((packed)) packet_header_t
         {
             uint8_t start_byte = AC_PACKET_START_BYTE;
             uint8_t _unknown1;
@@ -194,6 +196,7 @@ namespace esphome
             uint8_t body_length;
             uint8_t _unknown3;
         };
+        static_assert(sizeof(packet_header_t) == AC_HEADER_SIZE, "packet_header_t size mismatch");
 
         // CRC пакета
         // https://github.com/GrKoR/AUX_HVAC_Protocol#packet_crc
@@ -216,7 +219,7 @@ namespace esphome
 
         // тело ответа на пинг
         // https://github.com/GrKoR/AUX_HVAC_Protocol#packet_type_ping
-        struct packet_ping_answer_body_t
+        struct __attribute__((packed)) packet_ping_answer_body_t
         {
             uint8_t byte_1C = 0x1C;
             uint8_t byte_27 = 0x27;
@@ -227,10 +230,11 @@ namespace esphome
             uint8_t zero5 = 0;
             uint8_t zero6 = 0;
         };
+        static_assert(sizeof(packet_ping_answer_body_t) == 8, "packet_ping_answer_body_t size mismatch");
 
         // тело большого информационного пакета
         // https://github.com/GrKoR/AUX_HVAC_Protocol#packet_cmd_21
-        struct packet_big_info_body_t
+        struct __attribute__((packed)) packet_big_info_body_t
         {
             // байт 0 тела (байт 8 пакета)
             // https://github.com/GrKoR/AUX_HVAC_Protocol#packet_cmd_21_b08
@@ -371,10 +375,11 @@ namespace esphome
             bool unknown : 1; // для `Royal Clima 18HNI` в этом бите `1`. Не понятно, что это значит. У других сплитов такое не встречалось.
             uint8_t reserv236 : 2;
         };
+        static_assert(sizeof(packet_big_info_body_t) == 24, "packet_big_info_body_t size mismatch");
 
         // тело малого информационного пакета
         // https://github.com/GrKoR/AUX_HVAC_Protocol#packet_cmd_11
-        struct packet_small_info_body_t
+        struct __attribute__((packed)) packet_small_info_body_t
         {
             // байт 8 пакета: https://github.com/GrKoR/AUX_HVAC_Protocol#packet_cmd_11_b08
             uint8_t byte_01;
@@ -427,6 +432,7 @@ namespace esphome
             // байт 22 пакета: https://github.com/GrKoR/AUX_HVAC_Protocol#packet_cmd_11_b22
             uint8_t target_temp_frac_dec;
         };
+        static_assert(sizeof(packet_small_info_body_t) == 15, "packet_small_info_body_t size mismatch");
 
 //****************************************************************************************************************************************************
 //*************************************************** ПАРАМЕТРЫ РАБОТЫ КОНДИЦИОНЕРА ******************************************************************
@@ -701,10 +707,10 @@ namespace esphome
             AC_COMMAND_BASE;
             ac_health_status health_status;
             float temp_ambient;              // внутренняя температура
-            int8_t temp_outdoor;             // внешняя температура
-            int8_t temp_inbound;             // температура входящая
-            int8_t temp_outbound;            // температура исходящая
-            int8_t temp_compressor;          // температура компрессора
+            int16_t temp_outdoor;            // внешняя температура
+            int16_t temp_inbound;            // температура входящая
+            int16_t temp_outbound;           // температура исходящая
+            int16_t temp_compressor;         // температура компрессора
             ac_realFan realFanSpeed;         // текущая скорость вентилятора
             uint8_t inverter_power;          // мощность инвертора
             bool defrost;                    // режим разморозки внешнего блока (накопление тепла + прогрев испарителя)
@@ -1185,10 +1191,15 @@ namespace esphome
                 dest->msec = src->msec;
                 dest->bytesLoaded = src->bytesLoaded;
                 memcpy(dest->data, src->data, AC_BUFFER_SIZE);
-                dest->header = (packet_header_t *)&dest->data;
-                if (dest->header->body_length > 0)
-                    dest->body = &dest->data[AC_HEADER_SIZE];
-                dest->crc = (packet_crc_t *)&dest->data[AC_HEADER_SIZE + dest->header->body_length];
+                dest->header = (packet_header_t *)dest->data;
+                dest->body = nullptr;
+                dest->crc = nullptr;
+                if (dest->header->body_length <= AC_MAX_BODY_SIZE)
+                {
+                    if (dest->header->body_length > 0)
+                        dest->body = &dest->data[AC_HEADER_SIZE];
+                    dest->crc = (packet_crc_t *)&dest->data[AC_HEADER_SIZE + dest->header->body_length];
+                }
 
                 return true;
             }
@@ -1304,8 +1315,15 @@ namespace esphome
                     // данных достаточно для заголовка
                     if (_inPacket.bytesLoaded == AC_HEADER_SIZE)
                     {
-                        // указатель заголовка установлен еще при обнулении пакета, его можно не трогать
-                        //_inPacket.header = (packet_header_t *)(_inPacket.data);
+                        // проверяем, что заявленная длина тела помещается в буфер
+                        if (_inPacket.header->body_length > AC_MAX_BODY_SIZE)
+                        {
+                            _debugMsg(F("Receiver: invalid body_length (%u > %u), dropping packet!"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.header->body_length, AC_MAX_BODY_SIZE);
+                            _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                            _clearInPacket();
+                            _setStateMachineState(ACSM_IDLE);
+                            return;
+                        }
 
                         // уже знаем размер пакета и можем установить указатели на тело пакета и CRC
                         _inPacket.crc = (packet_crc_t *)&(_inPacket.data[AC_HEADER_SIZE + _inPacket.header->body_length]);
@@ -1318,7 +1336,8 @@ namespace esphome
                     // если все байты пакета загружены, надо его распарсить
                     // максимальный по размеру пакет будет упираться в размер буфера. если такой пакет здесь не уйдет на парсинг,
                     // то на следующей итерации будет ошибка о переполнении буфера, которая в начале цикла while
-                    if (_inPacket.bytesLoaded == AC_HEADER_SIZE + _inPacket.header->body_length + 2)
+                    if (_inPacket.bytesLoaded >= AC_HEADER_SIZE &&
+                        _inPacket.bytesLoaded == AC_HEADER_SIZE + _inPacket.header->body_length + AC_CRC_SIZE)
                     {
                         _debugMsg(F("Packet loaded: timestamp = %010u, start byte = %02X, packet type = %02X, body size = %02X, crc = [%02X, %02X]."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _inPacket.msec, _inPacket.header->start_byte, _inPacket.header->packet_type, _inPacket.header->body_length, _inPacket.crc->crc[0], _inPacket.crc->crc[1]);
                         _debugMsg(F("Loaded %02u bytes for a %u ms."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _inPacket.bytesLoaded, (millis() - _inPacket.msec));
@@ -1440,6 +1459,11 @@ namespace esphome
                     case AC_CMD_STATUS_SMALL:
                     { // маленький пакет статуса кондиционера
                         _debugMsg(F("Parser: status packet type = small"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                        if (_inPacket.header->body_length < sizeof(packet_small_info_body_t))
+                        {
+                            _debugMsg(F("Parser: small status body too short (%u < %u)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.header->body_length, (unsigned int)sizeof(packet_small_info_body_t));
+                            break;
+                        }
                         stateChangedFlag = false;
 
                         // будем обращаться к телу пакета через указатель на структуру
@@ -1529,6 +1553,11 @@ namespace esphome
                     { // раз в 10 минут рассылается сплитом, структура аналогична большому пакету статуса
                         // TODO: вроде как AC_CMD_STATUS_PERIODIC могут быть и с другими кодами; пока что другие будут игнорироваться; если это будет критично, надо будет поправить
                         _debugMsg(F("Parser: status packet type = big or periodic"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                        if (_inPacket.header->body_length < sizeof(packet_big_info_body_t))
+                        {
+                            _debugMsg(F("Parser: big status body too short (%u < %u)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.header->body_length, (unsigned int)sizeof(packet_big_info_body_t));
+                            break;
+                        }
                         stateChangedFlag = false;
 
                         // будем обращаться к телу пакета через указатель на структуру
@@ -1539,30 +1568,30 @@ namespace esphome
                         _is_inverter = big_info_body->is_inverter;
 
                         // температура воздуха в помещении по версии сплит-системы
-                        stateFloat = big_info_body->ambient_temperature_int - 0x20 + (float)(big_info_body->ambient_temperature_frac & 0x0f) / 10.0;
+                        stateFloat = static_cast<int16_t>(big_info_body->ambient_temperature_int) - 0x20 + static_cast<float>(big_info_body->ambient_temperature_frac & 0x0f) / 10.0f;
                         stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_ambient != stateFloat);
                         _current_ac_state.temp_ambient = stateFloat;
 
                         // некая температура из наружного блока, скорее всего температура испарителя
                         // GK: фильтрацию тут убрал. Лучше это делать в ESPHome. Для этого у сенсора есть возможности. А тут лучше иметь чистые значения для аналлиза.
-                        stateFloat = big_info_body->outdoor_temperature - 0x20;
-                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_outdoor != stateFloat);
-                        _current_ac_state.temp_outdoor = stateFloat;
+                        int16_t stateInt16 = static_cast<int16_t>(big_info_body->outdoor_temperature) - 0x20;
+                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_outdoor != stateInt16);
+                        _current_ac_state.temp_outdoor = stateInt16;
 
                         // температура входящей магистрали
-                        stateFloat = big_info_body->in_temperature_int - 0x20;
-                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_inbound != stateFloat);
-                        _current_ac_state.temp_inbound = stateFloat;
+                        stateInt16 = static_cast<int16_t>(big_info_body->in_temperature_int) - 0x20;
+                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_inbound != stateInt16);
+                        _current_ac_state.temp_inbound = stateInt16;
 
                         // температура исходящей магистрали
-                        stateFloat = big_info_body->out_temperature_int - 0x20;
-                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_outbound != stateFloat);
-                        _current_ac_state.temp_outbound = stateFloat;
+                        stateInt16 = static_cast<int16_t>(big_info_body->out_temperature_int) - 0x20;
+                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_outbound != stateInt16);
+                        _current_ac_state.temp_outbound = stateInt16;
 
                         // температура компрессора внешнего блока
-                        stateFloat = big_info_body->compressor_temperature_int - 0x20;
-                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_compressor != stateFloat);
-                        _current_ac_state.temp_compressor = stateFloat;
+                        stateInt16 = static_cast<int16_t>(big_info_body->compressor_temperature_int) - 0x20;
+                        stateChangedFlag = stateChangedFlag || (_current_ac_state.temp_compressor != stateInt16);
+                        _current_ac_state.temp_compressor = stateInt16;
 
                         // реальная скорость пропеллера
                         stateFloat = big_info_body->realFanSpeed;
@@ -1748,33 +1777,30 @@ namespace esphome
              *
              * возвращаем uint16_t CRC16
              **/
-            uint16_t _CRC16(uint8_t *data, uint8_t len)
+            uint16_t _CRC16(const uint8_t *data, uint8_t len)
             {
                 uint32_t crc = 0;
 
-                // выделяем буфер для расчета CRC и копируем в него переданные данные
-                // это нужно для того, чтобы в случае нечетной длины данных можно было дополнить тело пакета
-                // одним нулевым байтом и не попортить загруженный пакет (ведь в загруженном сразу за телом идёт CRC)
-                uint8_t _crcBuffer[AC_BUFFER_SIZE];
-                memset(_crcBuffer, 0, AC_BUFFER_SIZE);
-                memcpy(_crcBuffer, data, len);
-
-                // если длина данных нечетная, то надо сделать четной, дополнив данные в конце нулевым байтом
-                // но так как выше буфер заполняли нулями, то отдельно тут присваивать 0x00 нет смысла
-                if ((len % 2) == 1)
-                    len++;
-
-                // рассчитываем CRC16
-                uint32_t word = 0;
-                for (uint8_t i = 0; i < len; i += 2)
+                // рассчитываем CRC16 напрямую без промежуточного копирования в стек
+                uint8_t i = 0;
+                for (; i + 1 < len; i += 2)
                 {
-                    word = (_crcBuffer[i] << 8) + _crcBuffer[i + 1];
+                    uint32_t word = (static_cast<uint32_t>(data[i]) << 8) | data[i + 1];
                     crc += word;
                 }
-                crc = (crc >> 16) + (crc & 0xFFFF);
+                // если длина данных нечетная, дополняем последний байт нулевым младшим байтом
+                if (i < len)
+                {
+                    crc += static_cast<uint32_t>(data[i]) << 8;
+                }
+
+                while (crc >> 16)
+                {
+                    crc = (crc >> 16) + (crc & 0xFFFF);
+                }
                 crc = ~crc;
 
-                return crc & 0xFFFF;
+                return static_cast<uint16_t>(crc & 0xFFFF);
             }
 
             // расчитываем CRC16 и заполняем эти данные в структуре пакета
@@ -1784,15 +1810,20 @@ namespace esphome
                 if (pack == nullptr)
                     pack = &_outPacket;
 
-                packet_crc_t crc;
-                crc.crc16 = _CRC16(pack->data, AC_HEADER_SIZE + pack->header->body_length);
+                if (pack->header->body_length > AC_MAX_BODY_SIZE)
+                {
+                    _debugMsg(F("CRC set: invalid body_length (%u > %u)."), ESPHOME_LOG_LEVEL_ERROR, __LINE__, pack->header->body_length, AC_MAX_BODY_SIZE);
+                    return;
+                }
+
+                uint16_t crc16 = _CRC16(pack->data, AC_HEADER_SIZE + pack->header->body_length);
 
                 // если забыли указатель на crc установить, то устанавливаем
                 if (pack->crc == nullptr)
                     pack->crc = (packet_crc_t *)&(pack->data[AC_HEADER_SIZE + pack->header->body_length]);
 
-                pack->crc->crc[0] = crc.crc[1];
-                pack->crc->crc[1] = crc.crc[0];
+                pack->crc->crc[0] = static_cast<uint8_t>((crc16 >> 8) & 0xFF);
+                pack->crc->crc[1] = static_cast<uint8_t>(crc16 & 0xFF);
                 return;
             }
 
@@ -1802,7 +1833,9 @@ namespace esphome
                 // если пакет не указан, то проверяем входящий
                 if (pack == nullptr)
                     pack = &_inPacket;
-                if (pack->bytesLoaded < AC_HEADER_SIZE)
+                if (pack->bytesLoaded < AC_HEADER_SIZE + AC_CRC_SIZE ||
+                    pack->header->body_length > AC_MAX_BODY_SIZE ||
+                    pack->bytesLoaded != AC_HEADER_SIZE + pack->header->body_length + AC_CRC_SIZE)
                 {
                     _debugMsg(F("CRC check: incoming packet size error."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     return false;
@@ -1811,10 +1844,10 @@ namespace esphome
                 if (pack->crc == nullptr)
                     pack->crc = (packet_crc_t *)&(pack->data[AC_HEADER_SIZE + pack->header->body_length]);
 
-                packet_crc_t crc;
-                crc.crc16 = _CRC16(pack->data, AC_HEADER_SIZE + pack->header->body_length);
+                uint16_t crc16 = _CRC16(pack->data, AC_HEADER_SIZE + pack->header->body_length);
 
-                return ((pack->crc->crc[0] == crc.crc[1]) && (pack->crc->crc[1] == crc.crc[0]));
+                return ((pack->crc->crc[0] == static_cast<uint8_t>((crc16 >> 8) & 0xFF)) &&
+                        (pack->crc->crc[1] == static_cast<uint8_t>(crc16 & 0xFF)));
             }
 
             // заполняет пакет по ссылке командой запроса маленького пакета статуса
