@@ -14,4 +14,3 @@
 /examples/*/*.h
 **/__pycache__
 **/private/
-**/tests

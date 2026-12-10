@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Python component syntax
+        run: python3 -m py_compile components/aux_ac/*.py
+
+      - name: Build & run C++ unit tests (minimal build)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -DAUX_AC_FIRMWARE_VERSION='"0.3.3"' \
+            -DAUX_AC_PACKET_TIMEOUT_MIN=150 \
+            -DAUX_AC_PACKET_TIMEOUT_MAX=600 \
+            -DAUX_AC_MIN_INVERTER_POWER_LIMIT=30 \
+            -DAUX_AC_MAX_INVERTER_POWER_LIMIT=100 \
+            -Itests/mock_esphome -I. \
+            components/aux_ac/aux_ac.cpp tests/test_aux_ac.cpp -o /tmp/test_aux_ac_min
+          /tmp/test_aux_ac_min
+
+      - name: Build & run C++ unit tests (all native platforms enabled)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -DAUX_AC_FIRMWARE_VERSION='"0.3.3"' \
+            -DAUX_AC_PACKET_TIMEOUT_MIN=150 \
+            -DAUX_AC_PACKET_TIMEOUT_MAX=600 \
+            -DAUX_AC_MIN_INVERTER_POWER_LIMIT=30 \
+            -DAUX_AC_MAX_INVERTER_POWER_LIMIT=100 \
+            -DUSE_SWITCH -DUSE_SELECT -DUSE_NUMBER \
+            -Itests/mock_esphome -I. \
+            components/aux_ac/aux_ac.cpp tests/test_aux_ac.cpp -o /tmp/test_aux_ac_full
+          /tmp/test_aux_ac_full
