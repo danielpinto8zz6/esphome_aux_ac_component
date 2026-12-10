@@ -352,6 +352,16 @@ CONFIG_SCHEMA = cv.All(
     output_info,
 )
 
+FINAL_VALIDATE_SCHEMA = uart.final_validate_device_schema(
+    "aux_ac",
+    baud_rate=4800,
+    require_tx=True,
+    require_rx=True,
+    data_bits=8,
+    parity="EVEN",
+    stop_bits=1,
+)
+
 
 async def to_code(config):
     CORE.add_define(
@@ -608,7 +618,7 @@ VLOUVER_SET_ACTION_SCHEMA = cv.Schema(
 async def vlouver_set_to_code(config, action_id, template_arg, args):
     paren = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, paren)
-    template_ = await cg.templatable(config[CONF_POSITION], args, int)
+    template_ = await cg.templatable(config[CONF_POSITION], args, cg.uint8)
     cg.add(var.set_value(template_))
     return var
 
@@ -648,7 +658,7 @@ POWER_LIMITATION_ON_ACTION_SCHEMA = cv.Schema(
 async def power_limit_on_to_code(config, action_id, template_arg, args):
     paren = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, paren)
-    template_ = await cg.templatable(config[CONF_LIMIT], args, int)
+    template_ = await cg.templatable(config[CONF_LIMIT], args, cg.uint8)
     cg.add(var.set_value(template_))
     return var
 

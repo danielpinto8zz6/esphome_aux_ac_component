@@ -2092,7 +2092,6 @@ namespace esphome
             LOG_NUMBER("  ", "Power Limit Number", this->number_power_limit_);
 #endif
             this->dump_traits_(TAG);
-            this->check_uart_settings(4800, 1, esphome::uart::UART_CONFIG_PARITY_EVEN, 8);
         }
 
         void AirCon::control(const esphome::climate::ClimateCall &call)
