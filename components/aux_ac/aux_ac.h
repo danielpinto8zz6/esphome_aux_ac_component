@@ -847,6 +847,9 @@ namespace esphome
             // если эта переменная установлена, то режим работы не инверторного кондиционера будет распознаваться
             // как "в простое" (IDLE)
             bool _is_inverter = false;
+            bool _has_small_status = false;
+            bool _has_big_status = false;
+            uint32_t _timer_inv_ms = 0;
 
             ClimateModeMask _supported_modes{};
             ClimateSwingModeMask _supported_swing_modes{};
@@ -1140,9 +1143,9 @@ namespace esphome
                 cmd->timer = AC_TIMER_UNTOUCHED;
                 cmd->timer_hours = 0;
                 cmd->timer_minutes = 0;
-                cmd->temp_target = 0;
+                cmd->temp_target = NAN;
                 cmd->temp_target_matter = false;
-                cmd->temp_ambient = 0;
+                cmd->temp_ambient = NAN;
                 cmd->temp_outdoor = 0;
                 cmd->temp_inbound = 0;
                 cmd->temp_outbound = 0;
@@ -1555,6 +1558,12 @@ namespace esphome
                         stateChangedFlag = stateChangedFlag || (_current_ac_state.power_lim_value != stateByte);
                         _current_ac_state.power_lim_value = stateByte;
 
+                        if (!_has_small_status)
+                        {
+                            _has_small_status = true;
+                            stateChangedFlag = true;
+                        }
+
                         // уведомляем об изменении статуса сплита
                         if (stateChangedFlag)
                             stateChanged();
@@ -1624,6 +1633,12 @@ namespace esphome
                         bool temp = big_info_body->defrostMode;
                         stateChangedFlag = stateChangedFlag || (_current_ac_state.defrost != temp);
                         _current_ac_state.defrost = temp;
+
+                        if (!_has_big_status)
+                        {
+                            _has_big_status = true;
+                            stateChangedFlag = true;
+                        }
 
                         // уведомляем об изменении статуса сплита
                         if (stateChangedFlag)
@@ -2431,6 +2446,9 @@ namespace esphome
                 _hw_initialized = (_ac_serial != nullptr);
                 _has_connection = false;
                 _last_ping_ms = 0;
+                _has_small_status = false;
+                _has_big_status = false;
+                _timer_inv_ms = 0;
                 _packet_timeout = Constants::AC_PACKET_TIMEOUT_MIN;
 
                 // заполняем структуру состояния начальными значениями
@@ -2584,126 +2602,152 @@ namespace esphome
                 return (_sequence_count > 0);
             }
 
+            // публикует значение сенсора только при первом получении или фактическом изменении
+            static void _publish_sensor_if_changed(esphome::sensor::Sensor *s, float value)
+            {
+                if (s == nullptr || std::isnan(value))
+                    return;
+                if (!s->has_state() || s->state != value)
+                    s->publish_state(value);
+            }
+
+            static void _publish_binary_if_changed(esphome::binary_sensor::BinarySensor *s, bool value)
+            {
+                if (s == nullptr)
+                    return;
+                if (!s->has_state() || s->state != value)
+                    s->publish_state(value);
+            }
+
+            static void _publish_text_if_changed(esphome::text_sensor::TextSensor *s, const std::string &value)
+            {
+                if (s == nullptr)
+                    return;
+                if (!s->has_state() || s->state != value)
+                    s->publish_state(value);
+            }
+
             // вызывается для публикации нового состояния кондиционера
             void stateChanged()
             {
                 _debugMsg(F("State changed, let's publish it."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
                 // экшины кондиционера (информация для пользователя, что кондиционер сейчас делает)
-                // сейчас экшины рассчётные и могут не отражать реального положения дел, но других вариантов не придумалось
-                if (_is_inverter)
+                // рассчитываем только после получения большого пакета (когда известны температуры и скорость вентилятора)
+                if (_has_big_status && _show_action)
                 {
-                    // анализ режима для инвертора точнее потому, что использует показания мощности инвертора
-                    static uint32_t timerInv = 0;
-                    if (_current_ac_state.inverter_power == 0)
-                    { // инвертор выключен
-                        timerInv = millis();
+                    if (_is_inverter)
+                    {
+                        // анализ режима для инвертора точнее потому, что использует показания мощности инвертора
+                        if (_current_ac_state.inverter_power == 0)
+                        { // инвертор выключен
+                            _timer_inv_ms = millis();
+                            if (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF &&
+                                _current_ac_state.power == AC_POWER_OFF)
+                            {                                               // внутренний кулер остановлен, кондей выключен
+                                this->action = climate::CLIMATE_ACTION_OFF; // значит кондей не работает
+                            }
+                            else
+                            {
+                                float delta_temp = _current_ac_state.temp_ambient - static_cast<float>(_current_ac_state.temp_inbound);
+                                if (delta_temp > 0.0f && delta_temp < 2.0f &&
+                                    (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF ||
+                                     _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE))
+                                {
+                                    this->action = climate::CLIMATE_ACTION_DRYING; // ОСУШЕНИЕ
+                                }
+                                else if (_current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE ||
+                                         _current_ac_state.realFanSpeed == AC_REAL_FAN_OFF)
+                                {                                                // кулер чуть вертится
+                                    this->action = climate::CLIMATE_ACTION_IDLE; // кондей в простое
+                                }
+                                else
+                                {
+                                    this->action = climate::CLIMATE_ACTION_FAN; // другие режимы - вентиляция
+                                }
+                            }
+                        }
+                        else if (millis() - _timer_inv_ms > 2000)
+                        { // инвертор включен, но нужно дождаться реакции на его включение
+                            float delta_temp = _current_ac_state.temp_ambient - static_cast<float>(_current_ac_state.temp_inbound);
+                            if (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF ||
+                                _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE)
+                            { // медленное вращение
+                                if (delta_temp > 0.0f)
+                                {                                                  // холодный радиатор
+                                    this->action = climate::CLIMATE_ACTION_DRYING; // ОСУШЕНИЕ
+                                }
+                                else
+                                { // теплый радиатор, видимо переходный режим
+                                    this->action = climate::CLIMATE_ACTION_IDLE;
+                                }
+                            }
+                            else
+                            {
+                                if (delta_temp < -2.0f)
+                                { // входящая температура выше комнатной, быстрый фен - ОБОГРЕВ
+                                    this->action = climate::CLIMATE_ACTION_HEATING;
+                                }
+                                else if (delta_temp > 2.0f)
+                                { // ниже, быстрый фен - ОХЛАЖДЕНИЕ
+                                    this->action = climate::CLIMATE_ACTION_COOLING;
+                                }
+                                else
+                                { // просто вентиляция
+                                    this->action = climate::CLIMATE_ACTION_IDLE;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            if (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF ||
+                                _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE)
+                            {
+                                this->action = climate::CLIMATE_ACTION_IDLE;
+                            }
+                            else
+                            {
+                                this->action = climate::CLIMATE_ACTION_FAN; // другие режимы - вентиляция
+                            }
+                        }
+                    }
+                    else
+                    { // if(_is_inverter)
+                        // для on-off сплита рассчет экшена упрощен
                         if (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF &&
                             _current_ac_state.power == AC_POWER_OFF)
-                        {                                               // внутренний кулер остановлен, кондей выключен
+                        {
                             this->action = climate::CLIMATE_ACTION_OFF; // значит кондей не работает
                         }
                         else
                         {
-                            int16_t delta_temp = _current_ac_state.temp_ambient - _current_ac_state.temp_inbound;
-                            if (delta_temp > 0 && delta_temp < 2 &&
+                            float delta_temp = _current_ac_state.temp_ambient - static_cast<float>(_current_ac_state.temp_inbound); // разность температуры между комнатной и входящей
+                            if (delta_temp > 0.0f && delta_temp < 2.0f &&
                                 (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF ||
-                                 _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE ||
                                  _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE))
                             {
                                 this->action = climate::CLIMATE_ACTION_DRYING; // ОСУШЕНИЕ
                             }
-                            else if (_current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE ||
-                                     _current_ac_state.realFanSpeed == AC_REAL_FAN_OFF)
-                            {                                                // кулер чуть вертится
-                                this->action = climate::CLIMATE_ACTION_IDLE; // кондей в простое
+                            else if (_current_ac_state.realFanSpeed != AC_REAL_FAN_OFF &&
+                                     _current_ac_state.realFanSpeed != AC_REAL_FAN_MUTE)
+                            {
+                                if (delta_temp > 2.0f)
+                                {
+                                    this->action = climate::CLIMATE_ACTION_COOLING;
+                                }
+                                else if (delta_temp < -2.0f)
+                                {
+                                    this->action = climate::CLIMATE_ACTION_HEATING;
+                                }
+                                else
+                                {
+                                    this->action = climate::CLIMATE_ACTION_FAN; // другие режимы - вентиляция
+                                }
                             }
                             else
                             {
-                                this->action = climate::CLIMATE_ACTION_FAN; // другие режимы - вентиляция
-                            }
-                        }
-                    }
-                    else if (millis() - timerInv > 2000)
-                    { // инвертор включен, но нужно дождаться реакции на его включение
-                        if (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF ||
-                            _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE)
-                        { // медленное вращение
-                            if (_current_ac_state.temp_ambient - _current_ac_state.temp_inbound > 0)
-                            {                                                  // холодный радиатор
-                                this->action = climate::CLIMATE_ACTION_DRYING; // ОСУШЕНИЕ
-                            }
-                            else
-                            { // теплый радиатор, видимо переходный режим
                                 this->action = climate::CLIMATE_ACTION_IDLE;
                             }
-                        }
-                        else
-                        {
-                            int16_t delta_temp = _current_ac_state.temp_ambient - _current_ac_state.temp_inbound;
-                            if (delta_temp < -2)
-                            { // входящая температура выше комнатной, быстрый фен - ОБОГРЕВ
-                                this->action = climate::CLIMATE_ACTION_HEATING;
-                            }
-                            else if (delta_temp > 2)
-                            { // ниже, быстрый фен - ОХЛАЖДЕНИЕ
-                                this->action = climate::CLIMATE_ACTION_COOLING;
-                            }
-                            else
-                            { // просто вентиляция
-                                this->action = climate::CLIMATE_ACTION_IDLE;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        if (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF ||
-                            _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE)
-                        {
-                            this->action = climate::CLIMATE_ACTION_IDLE;
-                        }
-                        else
-                        {
-                            this->action = climate::CLIMATE_ACTION_FAN; // другие режимы - вентиляция
-                        }
-                    }
-                }
-                else
-                { // if(_is_inverter)
-                    // для on-off сплита рассчет экшена упрощен
-                    if (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF &&
-                        _current_ac_state.power == AC_POWER_OFF)
-                    {
-                        this->action = climate::CLIMATE_ACTION_OFF; // значит кондей не работает
-                    }
-                    else
-                    {
-                        int16_t delta_temp = _current_ac_state.temp_ambient - _current_ac_state.temp_inbound; // разность температуры между комнатной и входящей
-                        if (delta_temp > 0 && delta_temp < 2 &&
-                            (_current_ac_state.realFanSpeed == AC_REAL_FAN_OFF ||
-                             _current_ac_state.realFanSpeed == AC_REAL_FAN_MUTE))
-                        {
-                            this->action = climate::CLIMATE_ACTION_DRYING; // ОСУШЕНИЕ
-                        }
-                        else if (_current_ac_state.realFanSpeed != AC_REAL_FAN_OFF &&
-                                 _current_ac_state.realFanSpeed != AC_REAL_FAN_MUTE)
-                        {
-                            if (delta_temp > 2)
-                            {
-                                this->action = climate::CLIMATE_ACTION_COOLING;
-                            }
-                            else if (delta_temp < -2)
-                            {
-                                this->action = climate::CLIMATE_ACTION_HEATING;
-                            }
-                            else
-                            {
-                                this->action = climate::CLIMATE_ACTION_FAN; // другие режимы - вентиляция
-                            }
-                        }
-                        else
-                        {
-                            this->action = climate::CLIMATE_ACTION_IDLE;
                         }
                     }
                 }
@@ -2711,220 +2755,158 @@ namespace esphome
                 _debugMsg(F("Action mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->action);
 
                 /*************************** POWER & MODE ***************************/
-                if (_current_ac_state.power == AC_POWER_ON)
+                if (_has_small_status)
                 {
-                    switch (_current_ac_state.mode)
+                    if (_current_ac_state.power == AC_POWER_ON)
                     {
-                    case AC_MODE_AUTO:
-                        // по факту режим, названный в AUX как AUTO, является режимом HEAT_COOL
-                        this->mode = climate::CLIMATE_MODE_HEAT_COOL;
+                        switch (_current_ac_state.mode)
+                        {
+                        case AC_MODE_AUTO:
+                            // по факту режим, названный в AUX как AUTO, является режимом HEAT_COOL
+                            this->mode = climate::CLIMATE_MODE_HEAT_COOL;
+                            break;
+
+                        case AC_MODE_COOL:
+                            this->mode = climate::CLIMATE_MODE_COOL;
+                            break;
+
+                        case AC_MODE_DRY:
+                            this->mode = climate::CLIMATE_MODE_DRY;
+                            break;
+
+                        case AC_MODE_HEAT:
+                            this->mode = climate::CLIMATE_MODE_HEAT;
+                            break;
+
+                        case AC_MODE_FAN:
+                            this->mode = climate::CLIMATE_MODE_FAN_ONLY;
+                            break;
+
+                        default:
+                            _debugMsg(F("Warning: unknown air conditioner mode."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        this->mode = climate::CLIMATE_MODE_OFF;
+                    }
+
+                    _debugMsg(F("Climate mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->mode);
+
+                    /*************************** FAN SPEED ***************************/
+                    this->fan_mode = climate::CLIMATE_FAN_OFF;
+                    switch (_current_ac_state.fanSpeed)
+                    {
+                    case AC_FANSPEED_HIGH:
+                        this->fan_mode = climate::CLIMATE_FAN_HIGH;
                         break;
 
-                    case AC_MODE_COOL:
-                        this->mode = climate::CLIMATE_MODE_COOL;
+                    case AC_FANSPEED_MEDIUM:
+                        this->fan_mode = climate::CLIMATE_FAN_MEDIUM;
                         break;
 
-                    case AC_MODE_DRY:
-                        this->mode = climate::CLIMATE_MODE_DRY;
+                    case AC_FANSPEED_LOW:
+                        this->fan_mode = climate::CLIMATE_FAN_LOW;
                         break;
 
-                    case AC_MODE_HEAT:
-                        this->mode = climate::CLIMATE_MODE_HEAT;
-                        break;
-
-                    case AC_MODE_FAN:
-                        this->mode = climate::CLIMATE_MODE_FAN_ONLY;
+                    case AC_FANSPEED_AUTO:
+                        this->fan_mode = climate::CLIMATE_FAN_AUTO;
                         break;
 
                     default:
-                        _debugMsg(F("Warning: unknown air conditioner mode."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                        _debugMsg(F("Warning: unknown fan speed."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
                         break;
                     }
-                }
-                else
-                {
-                    this->mode = climate::CLIMATE_MODE_OFF;
-                }
 
-                _debugMsg(F("Climate mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->mode);
+                    _debugMsg(F("Climate fan mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->fan_mode);
 
-                /*************************** FAN SPEED ***************************/
-                this->fan_mode = climate::CLIMATE_FAN_OFF;
-                switch (_current_ac_state.fanSpeed)
-                {
-                case AC_FANSPEED_HIGH:
-                    this->fan_mode = climate::CLIMATE_FAN_HIGH;
-                    break;
-
-                case AC_FANSPEED_MEDIUM:
-                    this->fan_mode = climate::CLIMATE_FAN_MEDIUM;
-                    break;
-
-                case AC_FANSPEED_LOW:
-                    this->fan_mode = climate::CLIMATE_FAN_LOW;
-                    break;
-
-                case AC_FANSPEED_AUTO:
-                    this->fan_mode = climate::CLIMATE_FAN_AUTO;
-                    break;
-
-                default:
-                    _debugMsg(F("Warning: unknown fan speed."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
-                    break;
-                }
-
-                _debugMsg(F("Climate fan mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->fan_mode);
-
-                /*************************** TURBO FAN MODE ***************************/
-                // TURBO работает в режимах FAN, COOL, HEAT, HEAT_COOL
-                // в режиме DRY изменение скорости вентилятора никак не влияло на его скорость, может сплит просто не вышел еще на режим? Надо попробовать долгую работу в этом режиме.
-                switch (_current_ac_state.fanTurbo)
-                {
-                case AC_FANTURBO_ON:
-                    this->set_custom_fan_mode_(Constants::TURBO);
-                    break;
-
-                case AC_FANTURBO_OFF:
-                default:
-                    if (this->has_custom_fan_mode() && (this->get_custom_fan_mode() == Constants::TURBO))
-                        this->clear_custom_fan_mode_();
-                    break;
-                }
-
-                _debugMsg(F("Climate fan TURBO mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _current_ac_state.fanTurbo);
-
-                /*************************** MUTE FAN MODE ***************************/
-                // MUTE работает в режиме FAN. В режимах HEAT, COOL, HEAT_COOL не работает. DRY не проверял.
-                // проверку на несовместимые режимы выпилили, т.к. нет уверенности, что это поведение одинаково для всех
-                switch (_current_ac_state.fanMute)
-                {
-                case AC_FANMUTE_ON:
-                    this->set_custom_fan_mode_(Constants::MUTE);
-                    break;
-
-                case AC_FANMUTE_OFF:
-                default:
-                    if (this->has_custom_fan_mode() && (this->get_custom_fan_mode() == Constants::MUTE))
-                        this->clear_custom_fan_mode_();
-                    break;
-                }
-
-                _debugMsg(F("Climate fan MUTE mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _current_ac_state.fanMute);
-
-                //========================  ОТОБРАЖЕНИЕ ПРЕСЕТОВ ================================
-                /*************************** HEALTH CUSTOM PRESET ***************************/
-                // режим работы ионизатора
-                if (_current_ac_state.health == AC_HEALTH_ON &&
-                    _current_ac_state.power == AC_POWER_ON)
-                {
-                    this->set_custom_preset_(Constants::HEALTH);
-                }
-                // AC_HEALTH_OFF
-                // только в том случае, если до этого пресет был установлен
-                else if (this->has_custom_preset() && (this->get_custom_preset() == Constants::HEALTH))
-                {
-                    this->clear_custom_preset_();
-                }
-
-                _debugMsg(F("Climate HEALTH preset: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _current_ac_state.health);
-
-                /*************************** SLEEP PRESET ***************************/
-                // Комбинируется только с режимами COOL и HEAT. Автоматически выключается через 7 часов.
-                // COOL: температура +1 градус через час, еще через час дополнительные +1 градус, дальше не меняется.
-                // HEAT: температура -2 градуса через час, еще через час дополнительные -2 градуса, дальше не меняется.
-                // Восстанавливается ли температура через 7 часов при отключении режима - не понятно.
-                if (_current_ac_state.sleep == AC_SLEEP_ON &&
-                    _current_ac_state.power == AC_POWER_ON)
-                {
-                    this->preset = climate::CLIMATE_PRESET_SLEEP;
-                }
-                else if (this->preset == climate::CLIMATE_PRESET_SLEEP)
-                {
-                    // AC_SLEEP_OFF
-                    // только в том случае, если до этого пресет был установлен
-                    this->preset = climate::CLIMATE_PRESET_NONE;
-                }
-
-                _debugMsg(F("Climate preset: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->preset);
-
-                /*************************** CLEAN CUSTOM PRESET ***************************/
-                // режим очистки кондиционера, включается (или должен включаться) при AC_POWER_OFF
-                if (_current_ac_state.clean == AC_CLEAN_ON &&
-                    _current_ac_state.power == AC_POWER_OFF)
-                {
-                    this->set_custom_preset_(Constants::CLEAN);
-                }
-                // AC_CLEAN_OFF
-                // только в том случае, если до этого пресет был установлен
-                else if (this->has_custom_preset() && (this->get_custom_preset() == Constants::CLEAN))
-                {
-                    this->clear_custom_preset_();
-                }
-
-                _debugMsg(F("Climate CLEAN preset: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _current_ac_state.clean);
-
-                /*************************** ANTIFUNGUS CUSTOM PRESET ***************************/
-                // пресет просушки кондиционера после выключения
-                // По факту: после выключения сплита он оставляет минут на 5 открытые жалюзи и глушит вентилятор.
-                // Уличный блок при этом гудит и тарахтит. Возможно, прогревается теплообменник для высыхания.
-                // Через некоторое время внешний блок замолкает и сплит закрывает жалюзи.
-                //
-                // Brokly:
-                // У меня есть на этот режим, конедй реагирует только в выключеном состоянии. Причем пульт шлет
-                // 5 посылок и при включении и при выключении. Но каких то видимых отличий в работе или в сценарии
-                // при выключении кондея, я не наблюдаю. На пульте горит пиктограмма этого режима, но просушки
-                // я не вижу. После выключения , с активированым режимом Anti-FUNGUS, кондей сразу закрывает хлебало
-                // и затыкается.
-                //
-                // GK: оставил возможность включения функции в работающем состоянии, т.к. установка флага должна быть в работающем состоянии,
-                // а сама функция отработает при выключении сплита.
-                // У Brokly возможно какие-то особенности кондея.
-                switch (_current_ac_state.mildew)
-                {
-                case AC_MILDEW_ON:
-                    this->set_custom_preset_(Constants::ANTIFUNGUS);
-                    break;
-
-                case AC_MILDEW_OFF:
-                default:
-                    if (this->has_custom_preset() && (this->get_custom_preset() == Constants::ANTIFUNGUS))
-                        this->clear_custom_preset_();
-                }
-
-                _debugMsg(F("Climate ANTIFUNGUS preset: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _current_ac_state.mildew);
-
-                /*************************** LOUVERs ***************************/
-                this->swing_mode = climate::CLIMATE_SWING_OFF;
-                
-                if (_current_ac_state.power == AC_POWER_ON) {
-                    const uint8_t h = _current_ac_state.louver.louver_h;
-                    const uint8_t v = _current_ac_state.louver.louver_v;
-                
-                    const bool hSwing = is_h_swing(h);
-                    const bool hOff   = is_h_off(h);
-                    const bool vSwing = is_v_swing(v);
-                
-                    if (hSwing && vSwing) {
-                        this->swing_mode = climate::CLIMATE_SWING_BOTH;
-                    } else if (hSwing) {
-                        // Horizontal swings even if vertical is fixed to a position
-                        this->swing_mode = climate::CLIMATE_SWING_HORIZONTAL;
-                    } else if (vSwing && hOff) {
-                        // Vertical swings while horizontal is not swinging
-                        this->swing_mode = climate::CLIMATE_SWING_VERTICAL;
-                    } else {
-                        this->swing_mode = climate::CLIMATE_SWING_OFF;
+                    /*************************** TURBO / MUTE FAN MODE ***************************/
+                    if (_current_ac_state.fanTurbo == AC_FANTURBO_ON)
+                    {
+                        this->set_custom_fan_mode_(Constants::TURBO);
                     }
+                    else if (_current_ac_state.fanMute == AC_FANMUTE_ON)
+                    {
+                        this->set_custom_fan_mode_(Constants::MUTE);
+                    }
+                    else if (this->has_custom_fan_mode())
+                    {
+                        this->clear_custom_fan_mode_();
+                    }
+
+                    _debugMsg(F("Climate fan TURBO mode: %i, MUTE mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _current_ac_state.fanTurbo, _current_ac_state.fanMute);
+
+                    //========================  ОТОБРАЖЕНИЕ ПРЕСЕТОВ ================================
+                    // Явный приоритет: активные рабочие пресеты (SLEEP, HEALTH, CLEAN) не затираются флагом ANTIFUNGUS (mildew),
+                    // который является независимым битом протокола и может быть постоянно включен.
+                    if (_current_ac_state.sleep == AC_SLEEP_ON && _current_ac_state.power == AC_POWER_ON)
+                    {
+                        this->clear_custom_preset_();
+                        this->preset = climate::CLIMATE_PRESET_SLEEP;
+                    }
+                    else if (_current_ac_state.health == AC_HEALTH_ON && _current_ac_state.power == AC_POWER_ON)
+                    {
+                        this->set_custom_preset_(Constants::HEALTH);
+                    }
+                    else if (_current_ac_state.clean == AC_CLEAN_ON && _current_ac_state.power == AC_POWER_OFF)
+                    {
+                        this->set_custom_preset_(Constants::CLEAN);
+                    }
+                    else if (_current_ac_state.mildew == AC_MILDEW_ON)
+                    {
+                        this->set_custom_preset_(Constants::ANTIFUNGUS);
+                    }
+                    else
+                    {
+                        this->clear_custom_preset_();
+                        this->preset = climate::CLIMATE_PRESET_NONE;
+                    }
+
+                    /*************************** LOUVERs ***************************/
+                    this->swing_mode = climate::CLIMATE_SWING_OFF;
+
+                    if (_current_ac_state.power == AC_POWER_ON)
+                    {
+                        const uint8_t h = _current_ac_state.louver.louver_h;
+                        const uint8_t v = _current_ac_state.louver.louver_v;
+
+                        const bool hSwing = is_h_swing(h);
+                        const bool hOff = is_h_off(h);
+                        const bool vSwing = is_v_swing(v);
+
+                        if (hSwing && vSwing)
+                        {
+                            this->swing_mode = climate::CLIMATE_SWING_BOTH;
+                        }
+                        else if (hSwing)
+                        {
+                            // Horizontal swings even if vertical is fixed to a position
+                            this->swing_mode = climate::CLIMATE_SWING_HORIZONTAL;
+                        }
+                        else if (vSwing && hOff)
+                        {
+                            // Vertical swings while horizontal is not swinging
+                            this->swing_mode = climate::CLIMATE_SWING_VERTICAL;
+                        }
+                        else
+                        {
+                            this->swing_mode = climate::CLIMATE_SWING_OFF;
+                        }
+                    }
+
+                    _debugMsg(F("Climate swing mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->swing_mode);
+
+                    /*************************** TARGET TEMPERATURE ***************************/
+                    this->target_temperature = _current_ac_state.temp_target;
+                    _debugMsg(F("Target temperature: %f"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->target_temperature);
                 }
 
-                _debugMsg(F("Climate swing mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->swing_mode);
-
-                /*************************** TEMPERATURE ***************************/
-                this->target_temperature = _current_ac_state.temp_target;
-                _debugMsg(F("Target temperature: %f"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->target_temperature);
-
-                this->current_temperature = _current_ac_state.temp_ambient;
-                _debugMsg(F("Room temperature: %f"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->current_temperature);
+                if (_has_big_status)
+                {
+                    this->current_temperature = _current_ac_state.temp_ambient;
+                    _debugMsg(F("Room temperature: %f"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->current_temperature);
+                }
 
                 /*********************************************************************/
                 /*************************** PUBLISH STATE ***************************/
@@ -2932,66 +2914,60 @@ namespace esphome
                 this->publish_all_states();
             }
 
-            // публикуем все состояния сенсоров и сплита
+            // публикуем все состояния сенсоров и сплита (только при наличии данных и фактическом изменении)
             void publish_all_states()
             {
                 this->publish_state();
-                // температура в комнате
-                if (sensor_indoor_temperature_ != nullptr)
-                    sensor_indoor_temperature_->publish_state(_current_ac_state.temp_ambient);
-                // температура уличного блока
-                if (sensor_outdoor_temperature_ != nullptr)
-                    sensor_outdoor_temperature_->publish_state(_current_ac_state.temp_outdoor);
-                // температура подводящей магистрали
-                if (sensor_inbound_temperature_ != nullptr)
-                    sensor_inbound_temperature_->publish_state(_current_ac_state.temp_inbound);
-                // температура отводящей магистрали
-                if (sensor_outbound_temperature_ != nullptr)
-                    sensor_outbound_temperature_->publish_state(_current_ac_state.temp_outbound);
-                // температура странного датчика
-                if (sensor_compressor_temperature_ != nullptr)
-                    sensor_compressor_temperature_->publish_state(_current_ac_state.temp_compressor);
-                // мощность инвертора
-                if (sensor_inverter_power_ != nullptr)
-                    sensor_inverter_power_->publish_state(_current_ac_state.inverter_power);
-                // actual fan speed as percentage
-                if (sensor_actual_fan_speed_ != nullptr)
-                    sensor_actual_fan_speed_->publish_state(actual_fan_speed_to_percent(_current_ac_state.realFanSpeed));
-                // флаг режима разморозки
-                if (sensor_defrost_ != nullptr)
-                    sensor_defrost_->publish_state(_current_ac_state.defrost);
-                // положение вертикальных жалюзи
-                if (sensor_vlouver_state_ != nullptr)
-                    sensor_vlouver_state_->publish_state((float)this->getCurrentVlouverFrontendState());
-                // флаг включенного ограничения мощности инвертора
-                if (sensor_inverter_power_limit_state_ != nullptr)
-                    sensor_inverter_power_limit_state_->publish_state(_current_ac_state.power_lim_state == AC_POWLIMSTAT_ON);
-                // значение ограничения мощности инвертора
-                if (sensor_inverter_power_limit_value_ != nullptr)
-                    sensor_inverter_power_limit_value_->publish_state(_current_ac_state.power_lim_value);
-                // сенсор состояния сплита
+
+                if (_has_big_status)
+                {
+                    // температура в комнате
+                    _publish_sensor_if_changed(sensor_indoor_temperature_, _current_ac_state.temp_ambient);
+                    // температура уличного блока
+                    _publish_sensor_if_changed(sensor_outdoor_temperature_, static_cast<float>(_current_ac_state.temp_outdoor));
+                    // температура подводящей магистрали
+                    _publish_sensor_if_changed(sensor_inbound_temperature_, static_cast<float>(_current_ac_state.temp_inbound));
+                    // температура отводящей магистрали
+                    _publish_sensor_if_changed(sensor_outbound_temperature_, static_cast<float>(_current_ac_state.temp_outbound));
+                    // температура компрессора
+                    _publish_sensor_if_changed(sensor_compressor_temperature_, static_cast<float>(_current_ac_state.temp_compressor));
+                    // мощность инвертора
+                    _publish_sensor_if_changed(sensor_inverter_power_, static_cast<float>(_current_ac_state.inverter_power));
+                    // actual fan speed as percentage
+                    _publish_sensor_if_changed(sensor_actual_fan_speed_, actual_fan_speed_to_percent(_current_ac_state.realFanSpeed));
+                    // флаг режима разморозки
+                    _publish_binary_if_changed(sensor_defrost_, _current_ac_state.defrost);
+                }
+
+                if (_has_small_status)
+                {
+                    // положение вертикальных жалюзи
+                    _publish_sensor_if_changed(sensor_vlouver_state_, static_cast<float>(this->getCurrentVlouverFrontendState()));
+                    // флаг включенного ограничения мощности инвертора
+                    _publish_binary_if_changed(sensor_inverter_power_limit_state_, _current_ac_state.power_lim_state == AC_POWLIMSTAT_ON);
+                    // значение ограничения мощности инвертора
+                    _publish_sensor_if_changed(sensor_inverter_power_limit_value_, static_cast<float>(_current_ac_state.power_lim_value));
+                    // состояние дисплея
+                    _publish_binary_if_changed(sensor_display_, (_current_ac_state.display == AC_DISPLAY_ON) ^ this->get_display_inverted());
+                }
+
+                // сенсор состояния пресета сплита
                 if (sensor_preset_reporter_ != nullptr)
                 {
-                    std::string state_str = "";
+                    std::string state_str;
                     if (this->preset == climate::CLIMATE_PRESET_SLEEP)
                     {
-                        state_str += "SLEEP";
+                        state_str = "SLEEP";
                     }
                     else if (this->has_custom_preset())
                     {
-                        state_str += this->get_custom_preset();
+                        state_str = this->get_custom_preset();
                     }
                     else
                     {
-                        state_str += "NONE";
+                        state_str = "NONE";
                     }
-                    sensor_preset_reporter_->publish_state(state_str.c_str());
-                }
-
-                // состояние дисплея
-                if (sensor_display_ != nullptr)
-                {
-                    sensor_display_->publish_state((_current_ac_state.display == AC_DISPLAY_ON) ^ this->get_display_inverted());
+                    _publish_text_if_changed(sensor_preset_reporter_, state_str);
                 }
             }
 
