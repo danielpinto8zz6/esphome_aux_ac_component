@@ -6,6 +6,7 @@
 
 #include <stdarg.h>
 #include <cinttypes>
+#include <cmath>
 
 #include "esphome.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
@@ -1934,11 +1935,15 @@ namespace esphome
                 if (cmd->temp_target_matter)
                 {
                     float temp_target = _temp_target_normalise(cmd->temp_target);
+                    long temp_tenths = lroundf(temp_target * 10.0f);
+                    uint8_t temp_int = static_cast<uint8_t>(temp_tenths / 10);
+                    uint8_t temp_frac = static_cast<uint8_t>(temp_tenths % 10);
+
                     // целая часть температуры
-                    pack->body[2] = (pack->body[2] & ~AC_TEMP_TARGET_INT_PART_MASK) | (((uint8_t)(temp_target) - 8) << 3);
+                    pack->body[2] = (pack->body[2] & ~AC_TEMP_TARGET_INT_PART_MASK) | ((temp_int - 8) << 3);
 
                     // дробная часть температуры
-                    if (temp_target - (uint8_t)(temp_target) >= 0.5)
+                    if (temp_frac >= 5)
                     {
                         pack->body[4] = (pack->body[4] | AC_TEMP_TARGET_FRAC_PART_MASK);
                     }
@@ -1946,7 +1951,7 @@ namespace esphome
                     {
                         pack->body[4] = (pack->body[4] & ~AC_TEMP_TARGET_FRAC_PART_MASK);
                     }
-                    pack->body[14] = ((uint8_t)(temp_target * 10)) % 10;
+                    pack->body[14] = temp_frac;
                 }
 
                 // значение ограничения мощности инвертора
@@ -3028,6 +3033,15 @@ namespace esphome
 
                 _clearCommand(&cmd); // не забываем очищать, а то будет мусор
 
+                // отложенные оптимистичные обновления, применяемые только при успешной постановке команды и optimistic == true
+                optional<ClimateMode> opt_mode;
+                optional<ClimateFanMode> opt_fan_mode;
+                const char *opt_custom_fan_mode = nullptr;
+                optional<ClimatePreset> opt_preset;
+                const char *opt_custom_preset = nullptr;
+                optional<ClimateSwingMode> opt_swing_mode;
+                optional<float> opt_target_temp;
+
                 // User requested mode change
                 if (call.get_mode().has_value())
                 {
@@ -3043,7 +3057,7 @@ namespace esphome
                         load_preset(&cmd, POS_MODE_OFF);
 #endif
 
-                        this->mode = mode;
+                        opt_mode = mode;
                         break;
 
                     case climate::CLIMATE_MODE_COOL:
@@ -3055,7 +3069,7 @@ namespace esphome
                         load_preset(&cmd, POS_MODE_COOL);
 #endif
 
-                        this->mode = mode;
+                        opt_mode = mode;
                         break;
 
                     case climate::CLIMATE_MODE_HEAT:
@@ -3067,7 +3081,7 @@ namespace esphome
                         load_preset(&cmd, POS_MODE_HEAT);
 #endif
 
-                        this->mode = mode;
+                        opt_mode = mode;
                         break;
 
                     case climate::CLIMATE_MODE_HEAT_COOL:
@@ -3079,7 +3093,7 @@ namespace esphome
                         load_preset(&cmd, POS_MODE_AUTO);
 #endif
 
-                        this->mode = mode;
+                        opt_mode = mode;
                         break;
 
                     case climate::CLIMATE_MODE_FAN_ONLY:
@@ -3092,7 +3106,7 @@ namespace esphome
 #endif
 
                         cmd.sleep = AC_SLEEP_OFF;
-                        this->mode = mode;
+                        opt_mode = mode;
                         break;
 
                     case climate::CLIMATE_MODE_DRY:
@@ -3106,7 +3120,7 @@ namespace esphome
 
                         cmd.fanTurbo = AC_FANTURBO_OFF; // зависимость от режима DRY
                         cmd.sleep = AC_SLEEP_OFF;       // зависимость от режима DRY
-                        this->mode = mode;
+                        opt_mode = mode;
                         break;
 
                     // другие возможные значения (чтоб не забыть)
@@ -3115,6 +3129,10 @@ namespace esphome
                         break;
                     }
                 }
+
+                // Эффективные режим и питание с учётом изменений в текущем вызове
+                const ac_mode effective_mode = (cmd.mode != AC_MODE_UNTOUCHED) ? cmd.mode : _current_ac_state.mode;
+                const ac_power effective_power = (cmd.power != AC_POWER_UNTOUCHED) ? cmd.power : _current_ac_state.power;
 
                 // User requested fan_mode change
                 if (call.get_fan_mode().has_value())
@@ -3128,7 +3146,7 @@ namespace esphome
                         cmd.fanSpeed = AC_FANSPEED_AUTO;
                         cmd.fanTurbo = AC_FANTURBO_OFF;
                         cmd.fanMute = AC_FANMUTE_OFF;
-                        this->fan_mode = fanmode;
+                        opt_fan_mode = fanmode;
                         break;
 
                     case climate::CLIMATE_FAN_LOW:
@@ -3136,7 +3154,7 @@ namespace esphome
                         cmd.fanSpeed = AC_FANSPEED_LOW;
                         cmd.fanTurbo = AC_FANTURBO_OFF;
                         cmd.fanMute = AC_FANMUTE_OFF;
-                        this->fan_mode = fanmode;
+                        opt_fan_mode = fanmode;
                         break;
 
                     case climate::CLIMATE_FAN_MEDIUM:
@@ -3144,7 +3162,7 @@ namespace esphome
                         cmd.fanSpeed = AC_FANSPEED_MEDIUM;
                         cmd.fanTurbo = AC_FANTURBO_OFF;
                         cmd.fanMute = AC_FANMUTE_OFF;
-                        this->fan_mode = fanmode;
+                        opt_fan_mode = fanmode;
                         break;
 
                     case climate::CLIMATE_FAN_HIGH:
@@ -3152,7 +3170,7 @@ namespace esphome
                         cmd.fanSpeed = AC_FANSPEED_HIGH;
                         cmd.fanTurbo = AC_FANTURBO_OFF;
                         cmd.fanMute = AC_FANMUTE_OFF;
-                        this->fan_mode = fanmode;
+                        opt_fan_mode = fanmode;
                         break;
 
                     // другие возможные значения (чтобы не забыть)
@@ -3175,7 +3193,7 @@ namespace esphome
                         hasCommand = true;
                         cmd.fanTurbo = AC_FANTURBO_ON;
                         cmd.fanMute = AC_FANMUTE_OFF;
-                        this->set_custom_fan_mode_(custom_fan_mode);
+                        opt_custom_fan_mode = Constants::TURBO;
                     }
                     else if (custom_fan_mode == Constants::MUTE)
                     {
@@ -3185,7 +3203,7 @@ namespace esphome
                         hasCommand = true;
                         cmd.fanMute = AC_FANMUTE_ON;
                         cmd.fanTurbo = AC_FANTURBO_OFF;
-                        this->set_custom_fan_mode_(custom_fan_mode);
+                        opt_custom_fan_mode = Constants::MUTE;
                     }
                 }
 
@@ -3200,23 +3218,20 @@ namespace esphome
                         // Ночной режим (SLEEP).
                         // По инструкциям комбинируется только с режимами COOL и HEAT. Автоматически выключается через 7 часов.
                         // Brokly: вроде как работает еще и с AUTO и DRY
-                        // COOL: температура +1 градус через час, еще через час дополнительные +1 градус, дальше не меняется.
-                        // HEAT: температура -2 градуса через час, еще через час дополнительные -2 градуса, дальше не меняется.
-                        // Восстанавливается ли температура через 7 часов при отключении режима - не понятно.
-                        if (cmd.mode == AC_MODE_COOL or _current_ac_state.mode == AC_MODE_COOL or
-                            cmd.mode == AC_MODE_HEAT or _current_ac_state.mode == AC_MODE_HEAT or
-                            cmd.mode == AC_MODE_DRY or _current_ac_state.mode == AC_MODE_DRY or
-                            cmd.mode == AC_MODE_AUTO or _current_ac_state.mode == AC_MODE_AUTO)
+                        if (effective_mode == AC_MODE_COOL ||
+                            effective_mode == AC_MODE_HEAT ||
+                            effective_mode == AC_MODE_DRY ||
+                            effective_mode == AC_MODE_AUTO)
                         {
                             hasCommand = true;
                             cmd.sleep = AC_SLEEP_ON;
                             cmd.health = AC_HEALTH_OFF; // для логики пресетов
                             cmd.health_status = AC_HEALTH_STATUS_OFF;
-                            this->preset = preset;
+                            opt_preset = preset;
                         }
                         else
                         {
-                            _debugMsg(F("SLEEP preset is suitable in COOL and HEAT modes only."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                            _debugMsg(F("SLEEP preset is suitable in COOL, HEAT, DRY, and AUTO modes only."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
                         }
                         break;
 
@@ -3228,7 +3243,7 @@ namespace esphome
                         cmd.sleep = AC_SLEEP_OFF;
                         cmd.mildew = AC_MILDEW_OFF;
                         cmd.clean = AC_CLEAN_OFF;
-                        this->preset = preset;
+                        opt_preset = preset;
 
                         _debugMsg(F("Clear all builtin presets."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
                         break;
@@ -3244,12 +3259,12 @@ namespace esphome
                     if (custom_preset == Constants::CLEAN)
                     {
                         // режим очистки кондиционера, включается (или должен включаться) при AC_POWER_OFF
-                        if (cmd.power == AC_POWER_OFF or _current_ac_state.power == AC_POWER_OFF)
+                        if (effective_power == AC_POWER_OFF)
                         {
                             hasCommand = true;
                             cmd.clean = AC_CLEAN_ON;
                             cmd.mildew = AC_MILDEW_OFF;
-                            this->set_custom_preset_(Constants::CLEAN);
+                            opt_custom_preset = Constants::CLEAN;
                         }
                         else
                         {
@@ -3258,8 +3273,7 @@ namespace esphome
                     }
                     else if (custom_preset == Constants::HEALTH)
                     {
-                        if (cmd.power == AC_POWER_ON ||
-                            _current_ac_state.power == AC_POWER_ON)
+                        if (effective_power == AC_POWER_ON)
                         {
                             hasCommand = true;
                             cmd.health = AC_HEALTH_ON;
@@ -3267,21 +3281,17 @@ namespace esphome
                             cmd.fanMute = AC_FANMUTE_OFF;
                             cmd.sleep = AC_SLEEP_OFF;
 
-                            if (cmd.mode == AC_MODE_COOL ||
-                                cmd.mode == AC_MODE_HEAT ||
-                                cmd.mode == AC_MODE_AUTO ||
-                                _current_ac_state.mode == AC_MODE_COOL ||
-                                _current_ac_state.mode == AC_MODE_HEAT ||
-                                _current_ac_state.mode == AC_MODE_AUTO)
+                            if (effective_mode == AC_MODE_COOL ||
+                                effective_mode == AC_MODE_HEAT ||
+                                effective_mode == AC_MODE_AUTO)
                             {
                                 cmd.fanSpeed = AC_FANSPEED_AUTO; // зависимость от health
                             }
-                            else if (cmd.mode == AC_MODE_FAN ||
-                                     _current_ac_state.mode == AC_MODE_FAN)
+                            else if (effective_mode == AC_MODE_FAN)
                             {
                                 cmd.fanSpeed = AC_FANSPEED_MEDIUM; // зависимость от health
                             }
-                            this->set_custom_preset_(Constants::HEALTH);
+                            opt_custom_preset = Constants::HEALTH;
                         }
                         else
                         {
@@ -3290,21 +3300,11 @@ namespace esphome
                     }
                     else if (custom_preset == Constants::ANTIFUNGUS)
                     {
-                        // включение-выключение функции "Антиплесень".
-                        // По факту: после выключения сплита он оставляет минут на 5 открытые жалюзи и глушит вентилятор.
-                        // Уличный блок при этом гудит и тарахтит. Возможно, прогревается теплообменник для высыхания.
-                        // Через некоторое время внешний блок замолкает и сплит закрывает жалюзи.
-
-                        // Brokly:
-                        // включение-выключение функции "Антиплесень".
-                        // у меня пульт отправляет 5 посылок и на включение и на выключение, но реагирует на эту кнопку
-                        // только в режиме POWER_OFF
-
                         cmd.mildew = AC_MILDEW_ON;
                         cmd.clean = AC_CLEAN_OFF; // для логики пресетов
 
                         hasCommand = true;
-                        this->set_custom_preset_(Constants::ANTIFUNGUS);
+                        opt_custom_preset = Constants::ANTIFUNGUS;
                     }
                 }
 
@@ -3331,33 +3331,33 @@ namespace esphome
                         }
 
                         hasCommand = true;
-                        this->swing_mode = swingmode;
+                        opt_swing_mode = swingmode;
                         break;
 
                     case climate::CLIMATE_SWING_BOTH:
                         cmd.louver.louver_h = AC_LOUVERH_SWING_LEFTRIGHT;
                         cmd.louver.louver_v = AC_LOUVERV_SWING_UPDOWN;
                         hasCommand = true;
-                        this->swing_mode = swingmode;
+                        opt_swing_mode = swingmode;
                         break;
 
                     case climate::CLIMATE_SWING_VERTICAL:
                         cmd.louver.louver_h = AC_LOUVERH_OFF_ALTERNATIVE;
                         cmd.louver.louver_v = AC_LOUVERV_SWING_UPDOWN;
                         hasCommand = true;
-                        this->swing_mode = swingmode;
+                        opt_swing_mode = swingmode;
                         break;
 
                     case climate::CLIMATE_SWING_HORIZONTAL:
                         cmd.louver.louver_h = AC_LOUVERH_SWING_LEFTRIGHT;
                         // Stop vertical only if it was swinging; otherwise preserve prior fixed position
                         if (_current_ac_state.louver.louver_v == AC_LOUVERV_SWING_UPDOWN) {
-                                cmd.louver.louver_v = AC_LOUVERV_OFF;
-                            } else {
-                                cmd.louver.louver_v = _current_ac_state.louver.louver_v;
-                            }
+                            cmd.louver.louver_v = AC_LOUVERV_OFF;
+                        } else {
+                            cmd.louver.louver_v = _current_ac_state.louver.louver_v;
+                        }
                         hasCommand = true;
-                        this->swing_mode = swingmode;
+                        opt_swing_mode = swingmode;
                         break;
                     }
                 }
@@ -3366,19 +3366,44 @@ namespace esphome
                 if (call.get_target_temperature().has_value())
                 {
                     // выставлять температуру в режиме FAN не нужно
-                    if (cmd.mode != AC_MODE_FAN && _current_ac_state.mode != AC_MODE_FAN)
+                    if (effective_mode != AC_MODE_FAN)
                     {
                         hasCommand = true;
                         cmd.temp_target = _temp_target_normalise(*call.get_target_temperature()); // Send target temp to climate
                         cmd.temp_target_matter = true;
+                        opt_target_temp = cmd.temp_target;
                     }
                 }
 
-                if (hasCommand)
+                if (hasCommand && commandSequence(&cmd))
                 {
-                    commandSequence(&cmd);
                     if (this->get_optimistic())
                     {
+                        if (opt_mode.has_value())
+                            this->mode = *opt_mode;
+                        if (opt_fan_mode.has_value())
+                        {
+                            this->clear_custom_fan_mode_();
+                            this->fan_mode = *opt_fan_mode;
+                        }
+                        else if (opt_custom_fan_mode != nullptr)
+                        {
+                            this->set_custom_fan_mode_(opt_custom_fan_mode);
+                        }
+                        if (opt_preset.has_value())
+                        {
+                            this->clear_custom_preset_();
+                            this->preset = *opt_preset;
+                        }
+                        else if (opt_custom_preset != nullptr)
+                        {
+                            this->set_custom_preset_(opt_custom_preset);
+                        }
+                        if (opt_swing_mode.has_value())
+                            this->swing_mode = *opt_swing_mode;
+                        if (opt_target_temp.has_value())
+                            this->target_temperature = *opt_target_temp;
+
                         this->publish_all_states(); // Publish updated state
                     }
 
@@ -3922,7 +3947,7 @@ namespace esphome
                 if (ms < Constants::AC_PACKET_TIMEOUT_MIN)
                     ms = Constants::AC_PACKET_TIMEOUT_MIN;
                 if (ms > Constants::AC_PACKET_TIMEOUT_MAX)
-                    ms = Constants::AC_PACKET_TIMEOUT_MIN;
+                    ms = Constants::AC_PACKET_TIMEOUT_MAX;
                 this->_packet_timeout = ms;
             }
             uint32_t get_packet_timeout() { return this->_packet_timeout; }
