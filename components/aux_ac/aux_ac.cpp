@@ -581,6 +581,7 @@ namespace esphome
                 // поднимаем флаг, что есть коннект с кондиционером
                 _has_connection = true;
                 _last_ping_ms = millis();
+                _publish_binary_if_changed(sensor_connection_state_, true);
 
                 // надо отправлять ответ на пинг в отдельный буфер, чтобы не затереть _outPacket
                 _clearPingReplyPacket();
@@ -2071,6 +2072,7 @@ namespace esphome
             LOG_SENSOR("  ", "Vertical Louver State", this->sensor_vlouver_state_);
             LOG_BINARY_SENSOR("  ", "Defrost Status", this->sensor_defrost_);
             LOG_BINARY_SENSOR("  ", "Display", this->sensor_display_);
+            LOG_BINARY_SENSOR("  ", "Connection State", this->sensor_connection_state_);
             LOG_TEXT_SENSOR("  ", "Preset Reporter", this->sensor_preset_reporter_);
 #ifdef USE_SWITCH
             LOG_SWITCH("  ", "Display Switch", this->switch_display_);
@@ -3031,6 +3033,8 @@ namespace esphome
             {
                 _traits.add_feature_flags(climate::CLIMATE_SUPPORTS_ACTION);
             }
+
+            _publish_binary_if_changed(sensor_connection_state_, false);
         }
 
         void AirCon::loop()
@@ -3070,6 +3074,7 @@ namespace esphome
                 _has_connection = false;
                 _startupSequenceComplete = false;
                 _clearSequence();
+                _publish_binary_if_changed(sensor_connection_state_, false);
             }
 
             // раз в заданное количество миллисекунд запрашиваем обновление статуса кондиционера

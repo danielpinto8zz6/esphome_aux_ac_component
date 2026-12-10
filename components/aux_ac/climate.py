@@ -22,7 +22,9 @@ from esphome.const import (
     UNIT_PERCENT,
     ICON_POWER,
     ICON_THERMOMETER,
+    DEVICE_CLASS_CONNECTIVITY,
     DEVICE_CLASS_TEMPERATURE,
+    ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
 )
 from esphome.components.climate import (
@@ -90,6 +92,7 @@ CONF_INVERTER_POWER_LIMIT_VALUE = "inverter_power_limit_value"
 ICON_INVERTER_POWER_LIMIT_VALUE = "mdi:meter-electric-outline"
 CONF_INVERTER_POWER_LIMIT_STATE = "inverter_power_limit_state"
 ICON_INVERTER_POWER_LIMIT_STATE = "mdi:meter-electric-outline"
+CONF_CONNECTION_STATE = "connection_state"
 
 
 aux_ac_ns = cg.esphome_ns.namespace("aux_ac")
@@ -325,6 +328,10 @@ CONFIG_SCHEMA = cv.All(
                     cv.Optional(CONF_INTERNAL, default="true"): cv.boolean,
                 }
             ),
+            cv.Optional(CONF_CONNECTION_STATE): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_CONNECTIVITY,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
             cv.Optional(CONF_SUPPORTED_MODES): cv.ensure_list(validate_modes),
             cv.Optional(CONF_SUPPORTED_SWING_MODES): cv.ensure_list(
                 validate_swing_modes
@@ -442,6 +449,11 @@ async def to_code(config):
         conf = config[CONF_INVERTER_POWER_LIMIT_STATE]
         sens = await binary_sensor.new_binary_sensor(conf)
         cg.add(var.set_inverter_power_limit_state_sensor(sens))
+
+    if CONF_CONNECTION_STATE in config:
+        conf = config[CONF_CONNECTION_STATE]
+        sens = await binary_sensor.new_binary_sensor(conf)
+        cg.add(var.set_connection_state_sensor(sens))
 
     cg.add(var.set_period(config[CONF_PERIOD].total_milliseconds))
     cg.add(var.set_show_action(config[CONF_SHOW_ACTION]))

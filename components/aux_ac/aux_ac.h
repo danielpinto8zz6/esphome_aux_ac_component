@@ -1018,6 +1018,7 @@ namespace esphome
             int8_t fan_speed_high_percent_ = -1;
             int8_t fan_speed_turbo_percent_ = -1;
             esphome::binary_sensor::BinarySensor *sensor_inverter_power_limit_state_ = nullptr;
+            esphome::binary_sensor::BinarySensor *sensor_connection_state_ = nullptr;
 #ifdef USE_SWITCH
             esphome::switch_::Switch *switch_display_ = nullptr;
             esphome::switch_::Switch *switch_power_limit_ = nullptr;
@@ -1068,6 +1069,7 @@ namespace esphome
             void set_fan_speed_high_percent(int8_t percent) { fan_speed_high_percent_ = percent; }
             void set_fan_speed_turbo_percent(int8_t percent) { fan_speed_turbo_percent_ = percent; }
             void set_inverter_power_limit_state_sensor(binary_sensor::BinarySensor *inverter_power_limit_state_sensor) { sensor_inverter_power_limit_state_ = inverter_power_limit_state_sensor; }
+            void set_connection_state_sensor(binary_sensor::BinarySensor *connection_state_sensor) { sensor_connection_state_ = connection_state_sensor; }
 #ifdef USE_SWITCH
             void set_display_switch(switch_::Switch *sw) { switch_display_ = sw; }
             void set_power_limit_switch(switch_::Switch *sw) { switch_power_limit_ = sw; }
