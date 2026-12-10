@@ -751,6 +751,7 @@ namespace esphome
             //******* поля ниже заполняются функциями обработки последовательности ***********
             uint32_t msec;                  // время старта текущего шага последовательности (для входящего пакета и паузы)
             bool started;                   // флаг запуска шага (вместо проверки msec == 0, безопасен при переполнении millis())
+            uint8_t group_id;               // идентификатор транзакции для изолированной отмены при ошибке/таймауте
         };
         /*****************************************************************************************************************************************************/
 
@@ -829,11 +830,15 @@ namespace esphome
             sequence_item_t _sequence[AC_SEQUENCE_MAX_LEN];
             uint8_t _sequence_head = 0;
             uint8_t _sequence_count = 0;
+            uint8_t _next_group_id = 0;
             // копия последнего отправленного пакета команды для проверки CRC в ответе
             packet_t _last_sent_cmd_packet;
 
             // флаг успешного выполнения стартовой последовательности команд
             bool _startupSequenceComplete = false;
+
+            // выделяет ненулевой идентификатор транзакции последовательности
+            uint8_t _allocSequenceGroup();
 
             // очистка одного элемента последовательности
             void _clearSequenceItem(sequence_item_t &item);
@@ -844,6 +849,9 @@ namespace esphome
             // завершает текущий шаг и сдвигает голову кольцевого буфера
             void _advanceSequenceStep();
 
+            // удаляет только текущую транзакцию (group_id), сохраняя последующие команды в очереди
+            void _dropCurrentSequenceGroup();
+
             // проверяет, есть ли свободные шаги в последовательности команд
             bool _hasFreeSequenceStep() const;
 
@@ -852,13 +860,17 @@ namespace esphome
 
             // добавляет шаг в последовательность команд
             // возвращает false, если не нашлось места для шага
-            bool _addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)() = nullptr, const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT);
+            bool _addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)() = nullptr, const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT, uint8_t group_id = 0);
 
             // добавляет в последовательность шаг с задержкой
-            bool _addSequenceDelayStep(uint16_t timeout);
+            bool _addSequenceDelayStep(uint16_t timeout, uint8_t group_id = 0);
 
             // добавляет в последовательность функциональный шаг
-            bool _addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT);
+            bool _addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT, uint8_t group_id = 0);
+
+            // внутренние хелперы добавления шагов статуса в заданную группу транзакции
+            bool _enqueueStatusSmall(uint8_t group_id);
+            bool _enqueueStatusBig(uint8_t group_id);
 
             // выполняет всю логику очередного шага последовательности команд
             void _doSequence();

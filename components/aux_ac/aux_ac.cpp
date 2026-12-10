@@ -32,6 +32,14 @@ namespace esphome
             return power_limitation_value;
         }
 
+        uint8_t AirCon::_allocSequenceGroup()
+        {
+            _next_group_id++;
+            if (_next_group_id == 0)
+                _next_group_id = 1;
+            return _next_group_id;
+        }
+
         void AirCon::_clearSequenceItem(sequence_item_t &item)
         {
             item.item_type = AC_SIT_NONE;
@@ -39,6 +47,7 @@ namespace esphome
             item.timeout = 0;
             item.msec = 0;
             item.started = false;
+            item.group_id = 0;
             _clearCommand(&item.cmd);
         }
 
@@ -62,6 +71,25 @@ namespace esphome
             _sequence_count--;
         }
 
+        void AirCon::_dropCurrentSequenceGroup()
+        {
+            if (_sequence_count == 0)
+                return;
+            uint8_t failed_group = _sequence[_sequence_head].group_id;
+            if (failed_group == 0)
+            {
+                _advanceSequenceStep();
+            }
+            else
+            {
+                while (_sequence_count > 0 && _sequence[_sequence_head].group_id == failed_group)
+                {
+                    _advanceSequenceStep();
+                }
+            }
+            _clearPacket(&_last_sent_cmd_packet);
+        }
+
         bool AirCon::_hasFreeSequenceStep() const
         {
             return (_sequence_count < AC_SEQUENCE_MAX_LEN);
@@ -72,7 +100,7 @@ namespace esphome
             return (AC_SEQUENCE_MAX_LEN - _sequence_count);
         }
 
-        bool AirCon::_addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout)
+        bool AirCon::_addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout, uint8_t group_id)
         {
             if (!_hasFreeSequenceStep())
                 return false; // если места нет, то уходим
@@ -98,6 +126,7 @@ namespace esphome
             _sequence[step].timeout = timeout;
 
             _sequence[step].func = func;
+            _sequence[step].group_id = (group_id != 0) ? group_id : _allocSequenceGroup();
             if (cmd != nullptr)
                 _sequence[step].cmd = *cmd; // так как в структуре команды только простые типы, то можно вот так присваивать
 
@@ -105,14 +134,44 @@ namespace esphome
             return true;
         }
 
-        bool AirCon::_addSequenceDelayStep(uint16_t timeout)
+        bool AirCon::_addSequenceDelayStep(uint16_t timeout, uint8_t group_id)
         {
-            return this->_addSequenceStep(AC_SIT_DELAY, nullptr, nullptr, timeout);
+            return this->_addSequenceStep(AC_SIT_DELAY, nullptr, nullptr, timeout, group_id);
         }
 
-        bool AirCon::_addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout)
+        bool AirCon::_addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout, uint8_t group_id)
         {
-            return this->_addSequenceStep(AC_SIT_FUNC, func, cmd, timeout);
+            return this->_addSequenceStep(AC_SIT_FUNC, func, cmd, timeout, group_id);
+        }
+
+        bool AirCon::_enqueueStatusSmall(uint8_t group_id)
+        {
+            if (!_addSequenceFuncStep(&AirCon::sq_requestSmallStatus, nullptr, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
+            {
+                ESP_LOGW(TAG, "getStatusSmall: getSmallInfo request sequence step fail.");
+                return false;
+            }
+            if (!_addSequenceFuncStep(&AirCon::sq_controlSmallStatus, nullptr, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
+            {
+                ESP_LOGW(TAG, "getStatusSmall: getSmallInfo control sequence step fail.");
+                return false;
+            }
+            return true;
+        }
+
+        bool AirCon::_enqueueStatusBig(uint8_t group_id)
+        {
+            if (!_addSequenceFuncStep(&AirCon::sq_requestBigStatus, nullptr, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
+            {
+                ESP_LOGW(TAG, "getStatusBig: getBigInfo request sequence step fail.");
+                return false;
+            }
+            if (!_addSequenceFuncStep(&AirCon::sq_controlBigStatus, nullptr, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
+            {
+                ESP_LOGW(TAG, "getStatusBig: getBigInfo control sequence step fail.");
+                return false;
+            }
+            return true;
         }
 
         void AirCon::_doSequence()
@@ -127,11 +186,11 @@ namespace esphome
             {
             case AC_SIT_FUNC:
             {
-                // если указатель на функцию пустой, то прерываем последовательность
+                // если указатель на функцию пустой, то отменяем текущую транзакцию
                 if (curr.func == nullptr)
                 {
-                    ESP_LOGW(TAG, "Sequence [step %u]: function pointer is NULL, sequence broken", _sequence_head);
-                    _clearSequence();
+                    ESP_LOGW(TAG, "Sequence [step %u]: function pointer is NULL, dropping transaction", _sequence_head);
+                    _dropCurrentSequenceGroup();
                     return;
                 }
 
@@ -147,11 +206,11 @@ namespace esphome
                 if (curr.timeout == 0)
                     curr.timeout = AC_SEQUENCE_DEFAULT_TIMEOUT;
 
-                // если время вышло, то отчитываемся в лог и очищаем последовательность
+                // если время вышло, отменяем только текущую транзакцию (оставляя последующие команды в очереди)
                 if (millis() - curr.msec >= curr.timeout)
                 {
                     ESP_LOGW(TAG, "Sequence  [step %u]: step timed out (it took %" PRIu32 " ms instead of %u ms)", _sequence_head, millis() - curr.msec, curr.timeout);
-                    _clearSequence();
+                    _dropCurrentSequenceGroup();
                     return;
                 }
 
@@ -160,7 +219,7 @@ namespace esphome
                 if (!(this->*curr.func)())
                 {
                     ESP_LOGW(TAG, "Sequence  [step %u]: error occurred in step function (after %" PRIu32 " ms)", _sequence_head, millis() - curr.msec);
-                    _clearSequence();
+                    _dropCurrentSequenceGroup();
                     return;
                 }
                 break;
@@ -2311,19 +2370,8 @@ namespace esphome
                 return false;
             }
 
-            /*************************************** getSmallInfo request ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_requestSmallStatus))
-            {
-                ESP_LOGW(TAG, "getStatusSmall: getSmallInfo request sequence step fail.");
+            if (!_enqueueStatusSmall(_allocSequenceGroup()))
                 return false;
-            }
-            /*************************************** getSmallInfo control ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_controlSmallStatus))
-            {
-                ESP_LOGW(TAG, "getStatusSmall: getSmallInfo control sequence step fail.");
-                return false;
-            }
-            /**************************************************************************************/
 
             ESP_LOGV(TAG, "getStatusSmall: loaded to sequence");
             return true;
@@ -2344,19 +2392,8 @@ namespace esphome
                 return false;
             }
 
-            /*************************************** getBigInfo request ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_requestBigStatus))
-            {
-                ESP_LOGW(TAG, "getStatusBig: getBigInfo request sequence step fail.");
+            if (!_enqueueStatusBig(_allocSequenceGroup()))
                 return false;
-            }
-            /*************************************** getBigInfo control ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_controlBigStatus))
-            {
-                ESP_LOGW(TAG, "getStatusBig: getBigInfo control sequence step fail.");
-                return false;
-            }
-            /**************************************************************************************/
 
             ESP_LOGV(TAG, "getStatusBig: loaded to sequence");
             return true;
@@ -2378,13 +2415,14 @@ namespace esphome
                 return false;
             }
 
-            if (!getStatusSmall())
+            uint8_t group_id = _allocSequenceGroup();
+            if (!_enqueueStatusSmall(group_id))
             {
                 ESP_LOGW(TAG, "getStatusBigAndSmall: error with small status sequence.");
                 return false;
             }
 
-            if (!getStatusBig())
+            if (!_enqueueStatusBig(group_id))
             {
                 ESP_LOGW(TAG, "getStatusBigAndSmall: error with big status sequence.");
                 return false;
@@ -2430,21 +2468,23 @@ namespace esphome
                 return false;
             }
 
+            uint8_t group_id = _allocSequenceGroup();
+
             // добавление начального запроса маленького статусного пакета в последовательность команд
-            if (!getStatusSmall())
+            if (!_enqueueStatusSmall(group_id))
             {
                 ESP_LOGW(TAG, "commandSequence: error with first small status sequence.");
                 return false;
             }
 
             /*************************************** set params request ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_requestDoCommand, cmd))
+            if (!_addSequenceFuncStep(&AirCon::sq_requestDoCommand, cmd, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
             {
                 ESP_LOGW(TAG, "commandSequence: request sequence step fail.");
                 return false;
             }
             /*************************************** set params control ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_controlDoCommand))
+            if (!_addSequenceFuncStep(&AirCon::sq_controlDoCommand, nullptr, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
             {
                 ESP_LOGW(TAG, "commandSequence: control sequence step fail.");
                 return false;
@@ -2452,7 +2492,7 @@ namespace esphome
             /**************************************************************************************/
 
             // добавление финального запроса маленького статусного пакета в последовательность команд
-            if (!getStatusSmall())
+            if (!_enqueueStatusSmall(group_id))
             {
                 ESP_LOGW(TAG, "commandSequence: error with last small status sequence.");
                 return false;
@@ -2916,10 +2956,8 @@ namespace esphome
             {
                 _dataMillis = millis();
 
-                // обычный wifi-модуль запрашивает маленький пакет статуса
-                // но нам никто не мешает запрашивать и большой и маленький, чтобы чаще обновлять комнатную температуру
-                // делаем этот запрос только в случае, если есть коннект с кондиционером
-                if (get_has_connection())
+                // запрашиваем статус только если очередь команд не занята, чтобы опросы не накапливались
+                if (get_has_connection() && !hasSequence())
                     getStatusBigAndSmall();
             }
         }
