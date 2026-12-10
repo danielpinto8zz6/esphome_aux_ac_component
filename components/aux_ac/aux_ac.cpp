@@ -39,8 +39,6 @@ namespace esphome
             item.timeout = 0;
             item.msec = 0;
             item.started = false;
-            item.packet_type = AC_SPT_CLEAR;
-            _clearPacket(&item.packet);
             _clearCommand(&item.cmd);
         }
 
@@ -1169,10 +1167,6 @@ namespace esphome
             // если пакет подходит...
             if (relevant)
             {
-                // ...значит можно переходить к следующему шагу
-                // так как пакет корректный, то его можно скопировать в последние полученные пакеты
-                _copyPacket(&_last_raw_data.last_small_info_packet, &_inPacket);
-
                 // отчитываемся в лог и переходим к следующему шагу
                 ESP_LOGV(TAG, "Sequence [step %u]: correct small status packet received", _sequence_head);
                 _advanceSequenceStep();
@@ -1226,10 +1220,6 @@ namespace esphome
             // если пакет подходит...
             if (relevant)
             {
-                // ...значит можно переходить к следующему шагу
-                // так как пакет корректный, то его можно скопировать в последние полученные пакеты
-                _copyPacket(&_last_raw_data.last_big_info_packet, &_inPacket);
-
                 // отчитываемся в лог и переходим к следующему шагу
                 ESP_LOGV(TAG, "Sequence [step %u]: correct big status packet received", _sequence_head);
                 _advanceSequenceStep();
@@ -1350,8 +1340,6 @@ namespace esphome
             _clearOutPacket();
             _clearPingReplyPacket();
             _clearPacket(&_outTestPacket);
-            _clearPacket(&_last_raw_data.last_big_info_packet);
-            _clearPacket(&_last_raw_data.last_small_info_packet);
 
             _setStateMachineState(ACSM_IDLE);
             if (parent != nullptr)
