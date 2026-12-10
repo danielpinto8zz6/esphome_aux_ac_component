@@ -41,15 +41,15 @@ namespace esphome
         };
 
         // **************************************** VERTICAL LOUVER ACTIONS ****************************************
-        template <typename... Ts>
-        class AirConVLouverSwingAction : public Action<Ts...>
+        template <ac_louver_V Position, typename... Ts>
+        class AirConVLouverPositionAction : public Action<Ts...>
         {
         public:
-            explicit AirConVLouverSwingAction(AirCon *ac) : ac_(ac) {}
+            explicit AirConVLouverPositionAction(AirCon *ac) : ac_(ac) {}
 
             void play(const Ts &...x) override
             {
-                this->ac_->setVLouverSwingSequence();
+                this->ac_->setVLouverSequence(Position);
             }
 
         protected:
@@ -57,112 +57,36 @@ namespace esphome
         };
 
         template <typename... Ts>
-        class AirConVLouverStopAction : public Action<Ts...>
-        {
-        public:
-            explicit AirConVLouverStopAction(AirCon *ac) : ac_(ac) {}
-
-            void play(const Ts &...x) override
-            {
-                this->ac_->setVLouverStopSequence();
-            }
-
-        protected:
-            AirCon *ac_;
-        };
-
+        using AirConVLouverSwingAction = AirConVLouverPositionAction<AC_LOUVERV_SWING_UPDOWN, Ts...>;
         template <typename... Ts>
-        class AirConVLouverTopAction : public Action<Ts...>
-        {
-        public:
-            explicit AirConVLouverTopAction(AirCon *ac) : ac_(ac) {}
-
-            void play(const Ts &...x) override
-            {
-                this->ac_->setVLouverTopSequence();
-            }
-
-        protected:
-            AirCon *ac_;
-        };
-
+        using AirConVLouverStopAction = AirConVLouverPositionAction<AC_LOUVERV_OFF, Ts...>;
         template <typename... Ts>
-        class AirConVLouverMiddleAboveAction : public Action<Ts...>
-        {
-        public:
-            explicit AirConVLouverMiddleAboveAction(AirCon *ac) : ac_(ac) {}
-
-            void play(const Ts &...x) override
-            {
-                this->ac_->setVLouverMiddleAboveSequence();
-            }
-
-        protected:
-            AirCon *ac_;
-        };
-
+        using AirConVLouverTopAction = AirConVLouverPositionAction<AC_LOUVERV_SWING_TOP, Ts...>;
         template <typename... Ts>
-        class AirConVLouverMiddleAction : public Action<Ts...>
-        {
-        public:
-            explicit AirConVLouverMiddleAction(AirCon *ac) : ac_(ac) {}
-
-            void play(const Ts &...x) override
-            {
-                this->ac_->setVLouverMiddleSequence();
-            }
-
-        protected:
-            AirCon *ac_;
-        };
-
+        using AirConVLouverMiddleAboveAction = AirConVLouverPositionAction<AC_LOUVERV_SWING_MIDDLE_ABOVE, Ts...>;
         template <typename... Ts>
-        class AirConVLouverMiddleBelowAction : public Action<Ts...>
-        {
-        public:
-            explicit AirConVLouverMiddleBelowAction(AirCon *ac) : ac_(ac) {}
-
-            void play(const Ts &...x) override
-            {
-                this->ac_->setVLouverMiddleBelowSequence();
-            }
-
-        protected:
-            AirCon *ac_;
-        };
-
+        using AirConVLouverMiddleAction = AirConVLouverPositionAction<AC_LOUVERV_SWING_MIDDLE, Ts...>;
         template <typename... Ts>
-        class AirConVLouverBottomAction : public Action<Ts...>
-        {
-        public:
-            explicit AirConVLouverBottomAction(AirCon *ac) : ac_(ac) {}
-
-            void play(const Ts &...x) override
-            {
-                this->ac_->setVLouverBottomSequence();
-            }
-
-        protected:
-            AirCon *ac_;
-        };
+        using AirConVLouverMiddleBelowAction = AirConVLouverPositionAction<AC_LOUVERV_SWING_MIDDLE_BELOW, Ts...>;
+        template <typename... Ts>
+        using AirConVLouverBottomAction = AirConVLouverPositionAction<AC_LOUVERV_SWING_BOTTOM, Ts...>;
 
         template <typename... Ts>
         class AirConVLouverSetAction : public Action<Ts...>
         {
         public:
-            TEMPLATABLE_VALUE(uint8_t, value);
+            TEMPLATABLE_VALUE(uint8_t, value)
 
-            AirConVLouverSetAction(AirCon *ac) : ac_(ac) {};
+            explicit AirConVLouverSetAction(AirCon *ac) : ac_(ac) {}
 
             void play(const Ts &...x) override
             {
-                vlpos_ = this->value_.value(x...);
-                this->ac_->setVLouverFrontendSequence((ac_vlouver_frontend)vlpos_);
-            };
+                uint8_t vlpos = this->value_.value(x...);
+                this->ac_->setVLouverFrontendSequence(static_cast<ac_vlouver_frontend>(vlpos));
+            }
 
         protected:
             AirCon *ac_;
-            uint8_t vlpos_;
         };
 
         // **************************************** SEND TEST PACKET ACTION ****************************************
@@ -173,7 +97,7 @@ namespace esphome
             explicit AirConSendTestPacketAction(AirCon *ac) : ac_(ac) {}
             void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func)
             {
-                this->data_func_ = func;
+                this->data_func_ = std::move(func);
                 this->static_ = false;
             }
             void set_data_static(const std::vector<uint8_t> &data)
@@ -222,19 +146,18 @@ namespace esphome
         class AirConPowerLimitationOnAction : public Action<Ts...>
         {
         public:
-            TEMPLATABLE_VALUE(uint8_t, value);
+            TEMPLATABLE_VALUE(uint8_t, value)
 
-            AirConPowerLimitationOnAction(AirCon *ac) : ac_(ac) {};
+            explicit AirConPowerLimitationOnAction(AirCon *ac) : ac_(ac) {}
 
             void play(const Ts &...x) override
             {
-                this->pwr_lim_ = this->value_.value(x...);
-                this->ac_->powerLimitationOnSequence(this->pwr_lim_);
+                uint8_t pwr_lim = this->value_.value(x...);
+                this->ac_->powerLimitationOnSequence(pwr_lim);
             }
 
         protected:
             AirCon *ac_;
-            uint8_t pwr_lim_;
         };
 
     } // namespace aux_ac

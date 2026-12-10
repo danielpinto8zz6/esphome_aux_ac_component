@@ -18,15 +18,12 @@ from esphome.const import (
     CONF_SUPPORTED_SWING_MODES,
     CONF_SUPPORTED_PRESETS,
     CONF_TIMEOUT,
-    CONF_UART_ID,
     UNIT_CELSIUS,
     UNIT_PERCENT,
     ICON_POWER,
     ICON_THERMOMETER,
     DEVICE_CLASS_TEMPERATURE,
-    DEVICE_CLASS_POWER_FACTOR,
     STATE_CLASS_MEASUREMENT,
-    __version__
 )
 from esphome.components.climate import (
     ClimateMode,
@@ -63,7 +60,7 @@ ICON_COMPRESSOR_TEMPERATURE = "mdi:thermometer-lines"
 
 CONF_DISPLAY_STATE = "display_state"
 CONF_INVERTER_POWER = "inverter_power"
-CONF_INVERTER_POWER_DEPRICATED = "invertor_power"
+CONF_INVERTER_POWER_DEPRECATED = "invertor_power"
 
 CONF_DEFROST_STATE = "defrost_state"
 ICON_DEFROST = "mdi:snowflake-melt"
@@ -96,7 +93,7 @@ ICON_INVERTER_POWER_LIMIT_STATE = "mdi:meter-electric-outline"
 
 
 aux_ac_ns = cg.esphome_ns.namespace("aux_ac")
-AirCon = aux_ac_ns.class_("AirCon", climate.Climate, cg.Component)
+AirCon = aux_ac_ns.class_("AirCon", climate.Climate, cg.Component, uart.UARTDevice)
 Capabilities = aux_ac_ns.namespace("Constants")
 
 # Display actions
@@ -139,20 +136,8 @@ AirConPowerLimitationOnAction = aux_ac_ns.class_(
 )
 
 
-def validate_packet_timeout(value):
-    minV = AC_PACKET_TIMEOUT_MIN
-    maxV = AC_PACKET_TIMEOUT_MAX
-    if value in range(minV, maxV+1):
-        return cv.Schema(cv.uint32_t)(value)
-    raise cv.Invalid(f"Timeout should be in range: {minV}..{maxV}.")
-
-
-def validate_power_limit_range(value):
-    minV = AC_POWER_LIMIT_MIN
-    maxV = AC_POWER_LIMIT_MAX
-    if value in range(minV, maxV+1):
-        return cv.Schema(cv.uint32_t)(value)
-    raise cv.Invalid(f"Power limit should be in range: {minV}..{maxV}")
+validate_packet_timeout = cv.int_range(min=AC_PACKET_TIMEOUT_MIN, max=AC_PACKET_TIMEOUT_MAX)
+validate_power_limit_range = cv.int_range(min=AC_POWER_LIMIT_MIN, max=AC_POWER_LIMIT_MAX)
 
 
 ALLOWED_CLIMATE_MODES = {
@@ -202,22 +187,20 @@ def output_info(config):
 
 
 CONFIG_SCHEMA = cv.All(
-    climate.climate_schema(climate.Climate).extend(
+    climate.climate_schema(AirCon).extend(
         {
-            cv.GenerateID(): cv.declare_id(AirCon),
             cv.Optional(CONF_PERIOD, default="7s"): cv.time_period,
             cv.Optional(CONF_SHOW_ACTION, default="true"): cv.boolean,
             cv.Optional(CONF_DISPLAY_INVERTED, default="false"): cv.boolean,
             cv.Optional(CONF_TIMEOUT, default=AC_PACKET_TIMEOUT_MIN): validate_packet_timeout,
             cv.Optional(CONF_OPTIMISTIC, default="true"): cv.boolean,
-            cv.Optional(CONF_INVERTER_POWER_DEPRICATED): cv.invalid(
+            cv.Optional(CONF_INVERTER_POWER_DEPRECATED): cv.invalid(
                 "The name of sensor was changed in v.0.2.9 from 'invertor_power' to 'inverter_power'. Update your config please."
             ),
             cv.Optional(CONF_INVERTER_POWER): sensor.sensor_schema(
                 unit_of_measurement=UNIT_PERCENT,
                 icon=ICON_POWER,
                 accuracy_decimals=0,
-                device_class=DEVICE_CLASS_POWER_FACTOR,
                 state_class=STATE_CLASS_MEASUREMENT,
             ).extend(
                 {
@@ -313,7 +296,6 @@ CONFIG_SCHEMA = cv.All(
                 unit_of_measurement=UNIT_PERCENT,
                 icon=ICON_ACTUAL_FAN_SPEED,
                 accuracy_decimals=0,
-                device_class=DEVICE_CLASS_POWER_FACTOR,
                 state_class=STATE_CLASS_MEASUREMENT,
             ).extend(
                 {
@@ -330,7 +312,6 @@ CONFIG_SCHEMA = cv.All(
                 unit_of_measurement=UNIT_PERCENT,
                 icon=ICON_INVERTER_POWER_LIMIT_VALUE,
                 accuracy_decimals=0,
-                device_class=DEVICE_CLASS_POWER_FACTOR,
                 state_class=STATE_CLASS_MEASUREMENT,
             ).extend(
                 {
@@ -380,9 +361,9 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await climate.register_climate(var, config)
+    await uart.register_uart_device(var, config)
 
-    parent = await cg.get_variable(config[CONF_UART_ID])
-    cg.add(var.initAC(parent))
+    cg.add(var.initAC())
 
     if CONF_INDOOR_TEMPERATURE in config:
         conf = config[CONF_INDOOR_TEMPERATURE]
@@ -635,7 +616,7 @@ async def power_limit_off_to_code(config, action_id, template_arg, args):
 POWER_LIMITATION_ON_ACTION_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_ID): cv.use_id(AirCon),
-        cv.Optional(CONF_LIMIT, default=AC_POWER_LIMIT_MIN): validate_power_limit_range,
+        cv.Optional(CONF_LIMIT, default=AC_POWER_LIMIT_MIN): cv.templatable(validate_power_limit_range),
     }
 )
 

@@ -802,7 +802,7 @@ namespace esphome
         };
         /*****************************************************************************************************************************************************/
 
-        class AirCon : public esphome::Component, public esphome::climate::Climate
+        class AirCon : public esphome::Component, public esphome::climate::Climate, public esphome::uart::UARTDevice
         {
         private:
 #if defined(PRESETS_SAVING)
@@ -867,29 +867,6 @@ namespace esphome
 
             // текущее состояние задаваемых пользователем параметров системы
             ac_state_t _current_ac_state;
-
-            // флаг подключения к UART
-            bool _hw_initialized = false;
-            // указатель на UART, по которому общаемся с кондиционером
-            esphome::uart::UARTComponent *_ac_serial;
-
-            // UART wrappers: peek
-            int peek()
-            {
-                uint8_t data;
-                if (!_ac_serial->peek_byte(&data))
-                    return -1;
-                return data;
-            }
-
-            // UART wrappers: read
-            int read()
-            {
-                uint8_t data;
-                if (!_ac_serial->read_byte(&data))
-                    return -1;
-                return data;
-            }
 
             // флаг обмена пакетами с кондиционером (если проходят пинги, значит есть коннект)
             bool _has_connection = false;
@@ -1264,7 +1241,7 @@ namespace esphome
             void _doIdleState()
             {
                 // Если нет входящих данных, выполняем очередной шаг последовательности и отправляем исходящий пакет
-                if (_ac_serial->available() == 0)
+                if (this->available() == 0)
                 {
                     _doSequence();
 
@@ -1289,7 +1266,7 @@ namespace esphome
                 }
                 else
                 {
-                    while (_ac_serial->available() > 0)
+                    while (this->available() > 0)
                     {
                         // если наткнулись на старт пакета, то выходим из while
                         // если какие-то данные были загружены в буфер, то они будут выгружены в лог при загрузке нового пакета
@@ -1314,7 +1291,7 @@ namespace esphome
             // состояние конечного автомата: ACSM_RECEIVING_PACKET
             void _doReceivingPacketState()
             {
-                while (_ac_serial->available() > 0)
+                while (this->available() > 0)
                 {
                     // если в буфере пакета данных уже под завязку, то надо сообщить о проблеме и выйти
                     if (_inPacket.bytesLoaded >= AC_BUFFER_SIZE)
@@ -1708,7 +1685,7 @@ namespace esphome
 
                 ESP_LOGV(TAG, "Sender: sending packet.");
 
-                _ac_serial->write_array(pktToSend->data, pktToSend->bytesLoaded);
+                this->write_array(pktToSend->data, pktToSend->bytesLoaded);
 
                 _debugPrintPacket(pktToSend, HOLMES_LOG_LEVEL, __LINE__);
                 ESP_LOGV(TAG, "Sender: %u bytes sent (%" PRIu32 " ms).", pktToSend->bytesLoaded, millis() - pktToSend->msec);
@@ -2427,8 +2404,8 @@ namespace esphome
                 _clearPacket(&_last_raw_data.last_small_info_packet);
 
                 _setStateMachineState(ACSM_IDLE);
-                _ac_serial = parent;
-                _hw_initialized = (_ac_serial != nullptr);
+                if (parent != nullptr)
+                    this->set_uart_parent(parent);
                 _has_connection = false;
                 _last_ping_ms = 0;
                 _has_small_status = false;
@@ -2478,8 +2455,8 @@ namespace esphome
             void set_fan_speed_turbo_percent(int8_t percent) { fan_speed_turbo_percent_ = percent; }
             void set_inverter_power_limit_state_sensor(binary_sensor::BinarySensor *inverter_power_limit_state_sensor) { sensor_inverter_power_limit_state_ = inverter_power_limit_state_sensor; }
 
-            bool get_hw_initialized() { return _hw_initialized; };
-            bool get_has_connection() { return _has_connection; };
+            bool get_hw_initialized() const { return this->parent_ != nullptr; };
+            bool get_has_connection() const { return _has_connection; };
 
             // --- Helper functions for consistent louver interpretation ---
             // Some AUX-based models use 0x20 for "horizontal off", while others (e.g., ROVEX, Royal Clima) use 0xE0.
@@ -2986,6 +2963,7 @@ namespace esphome
                 LOG_BINARY_SENSOR("  ", "Display", this->sensor_display_);
                 LOG_TEXT_SENSOR("  ", "Preset Reporter", this->sensor_preset_reporter_);
                 this->dump_traits_(TAG);
+                this->check_uart_settings(4800, 1, esphome::uart::UART_CONFIG_PARITY_EVEN, 8);
             }
 
             // вызывается пользователем из интерфейса ESPHome или Home Assistant
