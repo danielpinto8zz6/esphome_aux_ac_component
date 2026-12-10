@@ -740,10 +740,23 @@ namespace esphome
                 }
 
                 case AC_CMD_STATUS_BIG: // большой пакет статуса кондиционера
-                case AC_CMD_STATUS_PERIODIC:
-                { // раз в 10 минут рассылается сплитом, структура аналогична большому пакету статуса
-                    // TODO: вроде как AC_CMD_STATUS_PERIODIC могут быть и с другими кодами; пока что другие будут игнорироваться; если это будет критично, надо будет поправить
-                    ESP_LOGV(TAG, "Parser: status packet type = big or periodic");
+                case 0x20:
+                case 0x22:
+                case 0x23:
+                case 0x24:
+                case 0x25:
+                case 0x26:
+                case 0x27:
+                case 0x28:
+                case 0x29:
+                case 0x2A:
+                case 0x2B:
+                case AC_CMD_STATUS_PERIODIC: // 0x2C
+                case 0x2D:
+                case 0x2E:
+                case 0x2F:
+                { // периодические пакеты статуса (0x20..0x2F), структура аналогична большому пакету статуса
+                    ESP_LOGV(TAG, "Parser: status packet type = big or periodic (0x%02X)", _inPacket.body[1]);
                     if (_inPacket.header->body_length < sizeof(packet_big_info_body_t))
                     {
                         ESP_LOGW(TAG, "Parser: big status body too short (%u < %u)", _inPacket.header->body_length, (unsigned int)sizeof(packet_big_info_body_t));
@@ -785,14 +798,14 @@ namespace esphome
                     _current_ac_state.temp_compressor = stateInt16;
 
                     // реальная скорость пропеллера
-                    stateFloat = big_info_body->realFanSpeed;
-                    stateChangedFlag = stateChangedFlag || (_current_ac_state.realFanSpeed != (ac_realFan)stateFloat);
-                    _current_ac_state.realFanSpeed = (ac_realFan)stateFloat;
+                    stateByte = big_info_body->realFanSpeed;
+                    stateChangedFlag = stateChangedFlag || (_current_ac_state.realFanSpeed != (ac_realFan)stateByte);
+                    _current_ac_state.realFanSpeed = (ac_realFan)stateByte;
 
                     // мощность инвертора
-                    stateFloat = big_info_body->inverter_power;
-                    stateChangedFlag = stateChangedFlag || (_current_ac_state.inverter_power != stateFloat);
-                    _current_ac_state.inverter_power = stateFloat;
+                    stateByte = big_info_body->inverter_power;
+                    stateChangedFlag = stateChangedFlag || (_current_ac_state.inverter_power != stateByte);
+                    _current_ac_state.inverter_power = stateByte;
 
                     // режим разморозки
                     // bool temp = (big_info_body->needDefrost && big_info_body->defrostMode);
@@ -1455,6 +1468,13 @@ namespace esphome
             _has_small_status = false;
             _has_big_status = false;
             _timer_inv_ms = 0;
+#ifdef USE_SWITCH
+            switch_display_published_ = false;
+            switch_power_limit_published_ = false;
+            switch_health_published_ = false;
+            switch_antifungus_published_ = false;
+            switch_clean_published_ = false;
+#endif
             _packet_timeout = Constants::AC_PACKET_TIMEOUT_MIN;
 
             // заполняем структуру состояния начальными значениями
@@ -2660,12 +2680,11 @@ namespace esphome
 
         bool AirCon::sendTestPacket(const std::vector<uint8_t> &data)
         {
-            if (data.size() == 0)
+            if (data.size() < AC_HEADER_SIZE)
             {
-                ESP_LOGE(TAG, "sendTestPacket: no data to send.");
+                ESP_LOGE(TAG, "sendTestPacket: packet too short (%zu < %d bytes).", data.size(), AC_HEADER_SIZE);
                 return false;
             }
-            // if (data.size() > AC_BUFFER_SIZE) return false;
 
             // нет смысла в отправке, если нет коннекта с кондиционером
             if (!get_has_connection())
@@ -2696,12 +2715,12 @@ namespace esphome
             //    - установим стартовый байт
             _outTestPacket.header->start_byte = AC_PACKET_START_BYTE;
             //    - установим длину тела, если она больше возможной для нашего буфера
-            if (_outTestPacket.header->body_length > (AC_BUFFER_SIZE - AC_HEADER_SIZE - 2))
-                _outTestPacket.header->body_length = AC_BUFFER_SIZE - AC_HEADER_SIZE - 2;
+            if (_outTestPacket.header->body_length > AC_MAX_BODY_SIZE)
+                _outTestPacket.header->body_length = AC_MAX_BODY_SIZE;
 
             _outTestPacket.msec = millis();
-            _outTestPacket.body = &(_outTestPacket.data[AC_HEADER_SIZE]);
-            _outTestPacket.bytesLoaded = AC_HEADER_SIZE + _outTestPacket.header->body_length + 2;
+            _outTestPacket.body = (_outTestPacket.header->body_length > 0) ? &(_outTestPacket.data[AC_HEADER_SIZE]) : nullptr;
+            _outTestPacket.bytesLoaded = AC_HEADER_SIZE + _outTestPacket.header->body_length + AC_CRC_SIZE;
 
             // рассчитываем и записываем в пакет CRC
             _outTestPacket.crc = (packet_crc_t *)&(_outTestPacket.data[AC_HEADER_SIZE + _outTestPacket.header->body_length]);
