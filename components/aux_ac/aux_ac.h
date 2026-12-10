@@ -16,6 +16,15 @@
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
+#ifdef USE_SWITCH
+#include "esphome/components/switch/switch.h"
+#endif
+#ifdef USE_SELECT
+#include "esphome/components/select/select.h"
+#endif
+#ifdef USE_NUMBER
+#include "esphome/components/number/number.h"
+#endif
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
@@ -1004,6 +1013,24 @@ namespace esphome
             int8_t fan_speed_high_percent_ = -1;
             int8_t fan_speed_turbo_percent_ = -1;
             esphome::binary_sensor::BinarySensor *sensor_inverter_power_limit_state_ = nullptr;
+#ifdef USE_SWITCH
+            esphome::switch_::Switch *switch_display_ = nullptr;
+            esphome::switch_::Switch *switch_power_limit_ = nullptr;
+            esphome::switch_::Switch *switch_health_ = nullptr;
+            esphome::switch_::Switch *switch_antifungus_ = nullptr;
+            esphome::switch_::Switch *switch_clean_ = nullptr;
+            bool switch_display_published_ = false;
+            bool switch_power_limit_published_ = false;
+            bool switch_health_published_ = false;
+            bool switch_antifungus_published_ = false;
+            bool switch_clean_published_ = false;
+#endif
+#ifdef USE_SELECT
+            esphome::select::Select *select_vlouver_ = nullptr;
+#endif
+#ifdef USE_NUMBER
+            esphome::number::Number *number_power_limit_ = nullptr;
+#endif
 
             // загружает на выполнение последовательность команд на включение/выключение табло с температурой
             bool _displaySequence(ac_display dsp = AC_DISPLAY_ON);
@@ -1036,6 +1063,19 @@ namespace esphome
             void set_fan_speed_high_percent(int8_t percent) { fan_speed_high_percent_ = percent; }
             void set_fan_speed_turbo_percent(int8_t percent) { fan_speed_turbo_percent_ = percent; }
             void set_inverter_power_limit_state_sensor(binary_sensor::BinarySensor *inverter_power_limit_state_sensor) { sensor_inverter_power_limit_state_ = inverter_power_limit_state_sensor; }
+#ifdef USE_SWITCH
+            void set_display_switch(switch_::Switch *sw) { switch_display_ = sw; }
+            void set_power_limit_switch(switch_::Switch *sw) { switch_power_limit_ = sw; }
+            void set_health_switch(switch_::Switch *sw) { switch_health_ = sw; }
+            void set_antifungus_switch(switch_::Switch *sw) { switch_antifungus_ = sw; }
+            void set_clean_switch(switch_::Switch *sw) { switch_clean_ = sw; }
+#endif
+#ifdef USE_SELECT
+            void set_vlouver_select(select::Select *sel) { select_vlouver_ = sel; }
+#endif
+#ifdef USE_NUMBER
+            void set_power_limit_number(number::Number *num) { number_power_limit_ = num; }
+#endif
 
             bool get_hw_initialized() const { return this->parent_ != nullptr; };
             bool get_has_connection() const { return _has_connection; };
@@ -1119,6 +1159,11 @@ namespace esphome
             // включает экран
             bool displayOnSequence();
 
+            // управляет независимыми функциями (ионизатор, антиплесень, самоочистка)
+            bool healthSequence(bool enable);
+            bool antifungusSequence(bool enable);
+            bool cleanSequence(bool enable);
+
             // отправляет сплиту заданный набор байт
             // Перед отправкой:
             //      устанавливает первый байт в 0xBB
@@ -1191,6 +1236,94 @@ namespace esphome
 
             void loop() override;
         };
+
+#ifdef USE_SWITCH
+        enum aux_ac_switch_type_t : uint8_t
+        {
+            AUX_SWITCH_DISPLAY = 0,
+            AUX_SWITCH_POWER_LIMIT,
+            AUX_SWITCH_HEALTH,
+            AUX_SWITCH_ANTIFUNGUS,
+            AUX_SWITCH_CLEAN,
+        };
+
+        template <aux_ac_switch_type_t Type>
+        class AirConSwitch : public esphome::switch_::Switch
+        {
+        public:
+            explicit AirConSwitch(AirCon *parent) : parent_(parent) {}
+
+        protected:
+            void write_state(bool state) override
+            {
+                bool ok = false;
+                if constexpr (Type == AUX_SWITCH_DISPLAY)
+                    ok = state ? this->parent_->displayOnSequence() : this->parent_->displayOffSequence();
+                else if constexpr (Type == AUX_SWITCH_POWER_LIMIT)
+                    ok = state ? this->parent_->powerLimitationOnSequence() : this->parent_->powerLimitationOffSequence();
+                else if constexpr (Type == AUX_SWITCH_HEALTH)
+                    ok = this->parent_->healthSequence(state);
+                else if constexpr (Type == AUX_SWITCH_ANTIFUNGUS)
+                    ok = this->parent_->antifungusSequence(state);
+                else if constexpr (Type == AUX_SWITCH_CLEAN)
+                    ok = this->parent_->cleanSequence(state);
+
+                if (ok && this->parent_->get_optimistic())
+                    this->publish_state(state);
+            }
+
+            AirCon *parent_;
+        };
+
+        using AirConDisplaySwitch = AirConSwitch<AUX_SWITCH_DISPLAY>;
+        using AirConPowerLimitSwitch = AirConSwitch<AUX_SWITCH_POWER_LIMIT>;
+        using AirConHealthSwitch = AirConSwitch<AUX_SWITCH_HEALTH>;
+        using AirConAntifungusSwitch = AirConSwitch<AUX_SWITCH_ANTIFUNGUS>;
+        using AirConCleanSwitch = AirConSwitch<AUX_SWITCH_CLEAN>;
+#endif
+
+#ifdef USE_SELECT
+        class AirConVLouverSelect : public esphome::select::Select
+        {
+        public:
+            explicit AirConVLouverSelect(AirCon *parent) : parent_(parent) {}
+
+        protected:
+            void control(size_t index) override
+            {
+                if (index > AC_VLOUVER_FRONTEND_BOTTOM)
+                    return;
+                if (this->parent_->setVLouverFrontendSequence(static_cast<ac_vlouver_frontend>(index)) &&
+                    this->parent_->get_optimistic())
+                {
+                    this->publish_state(index);
+                }
+            }
+
+            AirCon *parent_;
+        };
+#endif
+
+#ifdef USE_NUMBER
+        class AirConPowerLimitNumber : public esphome::number::Number
+        {
+        public:
+            explicit AirConPowerLimitNumber(AirCon *parent) : parent_(parent) {}
+
+        protected:
+            void control(float value) override
+            {
+                uint8_t limit = static_cast<uint8_t>(lroundf(value));
+                if (this->parent_->powerLimitationSetSequence(limit, false) &&
+                    this->parent_->get_optimistic())
+                {
+                    this->publish_state(static_cast<float>(limit));
+                }
+            }
+
+            AirCon *parent_;
+        };
+#endif
 
     } // namespace aux_ac
 } // namespace esphome

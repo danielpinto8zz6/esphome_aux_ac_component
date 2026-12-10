@@ -1822,7 +1822,57 @@ namespace esphome
                 // значение ограничения мощности инвертора
                 _publish_sensor_if_changed(sensor_inverter_power_limit_value_, static_cast<float>(_current_ac_state.power_lim_value));
                 // состояние дисплея
-                _publish_binary_if_changed(sensor_display_, (_current_ac_state.display == AC_DISPLAY_ON) ^ this->get_display_inverted());
+                bool display_on = (_current_ac_state.display == AC_DISPLAY_ON) ^ this->get_display_inverted();
+                _publish_binary_if_changed(sensor_display_, display_on);
+
+#ifdef USE_SWITCH
+                if (switch_display_ != nullptr && (!switch_display_published_ || switch_display_->state != display_on))
+                {
+                    switch_display_published_ = true;
+                    switch_display_->publish_state(display_on);
+                }
+                bool powlim_on = (_current_ac_state.power_lim_state == AC_POWLIMSTAT_ON);
+                if (switch_power_limit_ != nullptr && (!switch_power_limit_published_ || switch_power_limit_->state != powlim_on))
+                {
+                    switch_power_limit_published_ = true;
+                    switch_power_limit_->publish_state(powlim_on);
+                }
+                bool health_on = (_current_ac_state.health == AC_HEALTH_ON);
+                if (switch_health_ != nullptr && (!switch_health_published_ || switch_health_->state != health_on))
+                {
+                    switch_health_published_ = true;
+                    switch_health_->publish_state(health_on);
+                }
+                bool antifungus_on = (_current_ac_state.mildew == AC_MILDEW_ON);
+                if (switch_antifungus_ != nullptr && (!switch_antifungus_published_ || switch_antifungus_->state != antifungus_on))
+                {
+                    switch_antifungus_published_ = true;
+                    switch_antifungus_->publish_state(antifungus_on);
+                }
+                bool clean_on = (_current_ac_state.clean == AC_CLEAN_ON);
+                if (switch_clean_ != nullptr && (!switch_clean_published_ || switch_clean_->state != clean_on))
+                {
+                    switch_clean_published_ = true;
+                    switch_clean_->publish_state(clean_on);
+                }
+#endif
+#ifdef USE_SELECT
+                if (select_vlouver_ != nullptr)
+                {
+                    size_t idx = static_cast<size_t>(this->getCurrentVlouverFrontendState());
+                    auto cur = select_vlouver_->active_index();
+                    if (!cur.has_value() || *cur != idx)
+                        select_vlouver_->publish_state(idx);
+                }
+#endif
+#ifdef USE_NUMBER
+                if (number_power_limit_ != nullptr && _current_ac_state.power_lim_value != AC_POWLIMVAL_UNTOUCHED)
+                {
+                    float val = static_cast<float>(_current_ac_state.power_lim_value);
+                    if (!number_power_limit_->has_state() || number_power_limit_->state != val)
+                        number_power_limit_->publish_state(val);
+                }
+#endif
             }
 
             // сенсор состояния пресета сплита
@@ -1870,6 +1920,19 @@ namespace esphome
             LOG_BINARY_SENSOR("  ", "Defrost Status", this->sensor_defrost_);
             LOG_BINARY_SENSOR("  ", "Display", this->sensor_display_);
             LOG_TEXT_SENSOR("  ", "Preset Reporter", this->sensor_preset_reporter_);
+#ifdef USE_SWITCH
+            LOG_SWITCH("  ", "Display Switch", this->switch_display_);
+            LOG_SWITCH("  ", "Power Limit Switch", this->switch_power_limit_);
+            LOG_SWITCH("  ", "Health Switch", this->switch_health_);
+            LOG_SWITCH("  ", "Antifungus Switch", this->switch_antifungus_);
+            LOG_SWITCH("  ", "Clean Switch", this->switch_clean_);
+#endif
+#ifdef USE_SELECT
+            LOG_SELECT("  ", "Vertical Louver Select", this->select_vlouver_);
+#endif
+#ifdef USE_NUMBER
+            LOG_NUMBER("  ", "Power Limit Number", this->number_power_limit_);
+#endif
             this->dump_traits_(TAG);
             this->check_uart_settings(4800, 1, esphome::uart::UART_CONFIG_PARITY_EVEN, 8);
         }
@@ -2448,6 +2511,59 @@ namespace esphome
             if (this->get_display_inverted())
                 dsp = AC_DISPLAY_OFF;
             return _displaySequence(dsp);
+        }
+
+        bool AirCon::healthSequence(bool enable)
+        {
+            if (!get_has_connection())
+            {
+                ESP_LOGE(TAG, "healthSequence: no pings from HVAC. It seems like no AC connected.");
+                return false;
+            }
+            ac_command_t cmd;
+            _clearCommand(&cmd);
+            cmd.health = enable ? AC_HEALTH_ON : AC_HEALTH_OFF;
+            if (!commandSequence(&cmd))
+                return false;
+            ESP_LOGV(TAG, "healthSequence: loaded (enable = %s)", TRUEFALSE(enable));
+            return true;
+        }
+
+        bool AirCon::antifungusSequence(bool enable)
+        {
+            if (!get_has_connection())
+            {
+                ESP_LOGE(TAG, "antifungusSequence: no pings from HVAC. It seems like no AC connected.");
+                return false;
+            }
+            ac_command_t cmd;
+            _clearCommand(&cmd);
+            cmd.mildew = enable ? AC_MILDEW_ON : AC_MILDEW_OFF;
+            if (!commandSequence(&cmd))
+                return false;
+            ESP_LOGV(TAG, "antifungusSequence: loaded (enable = %s)", TRUEFALSE(enable));
+            return true;
+        }
+
+        bool AirCon::cleanSequence(bool enable)
+        {
+            if (!get_has_connection())
+            {
+                ESP_LOGE(TAG, "cleanSequence: no pings from HVAC. It seems like no AC connected.");
+                return false;
+            }
+            if (enable && _current_ac_state.power != AC_POWER_OFF)
+            {
+                ESP_LOGW(TAG, "cleanSequence: CLEAN is suitable in POWER_OFF mode only.");
+                return false;
+            }
+            ac_command_t cmd;
+            _clearCommand(&cmd);
+            cmd.clean = enable ? AC_CLEAN_ON : AC_CLEAN_OFF;
+            if (!commandSequence(&cmd))
+                return false;
+            ESP_LOGV(TAG, "cleanSequence: loaded (enable = %s)", TRUEFALSE(enable));
+            return true;
         }
 
         bool AirCon::sendTestPacket(const std::vector<uint8_t> &data)
