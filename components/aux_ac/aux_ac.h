@@ -120,6 +120,9 @@ namespace esphome
             // значение в миллисекундах
             static constexpr const uint32_t AC_STATES_REQUEST_INTERVAL = 7000;
 
+            // таймаут потери связи с кондиционером при отсутствии ping-пакетов (пинг приходит каждые ~3 с)
+            static constexpr const uint32_t AC_CONNECTION_TIMEOUT_MS = 30000;
+
             // границы допустимого диапазона таймаута загрузки пакета
             // таймаут загрузки - через такое количиство миллисекунд конечный автомат перейдет из
             // состояния ACSM_RECEIVING_PACKET в ACSM_IDLE, если пакет не будет загружен
@@ -791,6 +794,7 @@ namespace esphome
             ac_command_t cmd;               // новое состояние сплита, нужно для передачи кондиционеру команд
             //******* поля ниже заполняются функциями обработки последовательности ***********
             uint32_t msec;                      // время старта текущего шага последовательности (для входящего пакета и паузы)
+            bool started;                       // флаг запуска шага (вместо проверки msec == 0, безопасен при переполнении millis())
             sequence_packet_type_t packet_type; // тип пакета (входящий, исходящий или вовсе не пакет)
             packet_t packet;                    // данные пакета
         };
@@ -884,6 +888,7 @@ namespace esphome
 
             // флаг обмена пакетами с кондиционером (если проходят пинги, значит есть коннект)
             bool _has_connection = false;
+            uint32_t _last_ping_ms = 0;
 
             // входящий и исходящий пакеты
             packet_t _inPacket;
@@ -944,6 +949,7 @@ namespace esphome
                 item.func = nullptr;
                 item.timeout = 0;
                 item.msec = 0;
+                item.started = false;
                 item.packet_type = AC_SPT_CLEAR;
                 _clearPacket(&item.packet);
                 _clearCommand(&item.cmd);
@@ -1052,8 +1058,9 @@ namespace esphome
                     }
 
                     // сохраняем время начала шага
-                    if (curr.msec == 0)
+                    if (!curr.started)
                     {
+                        curr.started = true;
                         curr.msec = millis();
                         _debugMsg(F("Sequence [step %u]: step started"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
                     }
@@ -1087,8 +1094,9 @@ namespace esphome
                     // начало паузы сохраняется в параметре msec
 
                     // сохраняем время начала паузы
-                    if (curr.msec == 0)
+                    if (!curr.started)
                     {
+                        curr.started = true;
                         curr.msec = millis();
                         _debugMsg(F("Sequence [step %u]: begin delay (%u ms)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head, curr.timeout);
                     }
@@ -1400,6 +1408,7 @@ namespace esphome
                     _debugMsg(F("Parser: ping packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
                     // поднимаем флаг, что есть коннект с кондиционером
                     _has_connection = true;
+                    _last_ping_ms = millis();
 
                     // надо отправлять ответ на пинг в отдельный буфер, чтобы не затереть _outPacket
                     _clearPingReplyPacket();
@@ -2416,6 +2425,7 @@ namespace esphome
                 _ac_serial = parent;
                 _hw_initialized = (_ac_serial != nullptr);
                 _has_connection = false;
+                _last_ping_ms = 0;
                 _packet_timeout = Constants::AC_PACKET_TIMEOUT_MIN;
 
                 // заполняем структуру состояния начальными значениями
@@ -4016,6 +4026,15 @@ namespace esphome
                 default:        // если состояние какое-то посторонее, то считаем, что IDLE
                     _doIdleState();
                     break;
+                }
+
+                // проверка потери связи с кондиционером при длительном отсутствии пингов
+                if (_has_connection && (millis() - _last_ping_ms > Constants::AC_CONNECTION_TIMEOUT_MS))
+                {
+                    _debugMsg(F("Connection lost: no pings from HVAC for %" PRIu32 " ms."), ESPHOME_LOG_LEVEL_WARN, __LINE__, millis() - _last_ping_ms);
+                    _has_connection = false;
+                    _startupSequenceComplete = false;
+                    _clearSequence();
                 }
 
                 // раз в заданное количество миллисекунд запрашиваем обновление статуса кондиционера
