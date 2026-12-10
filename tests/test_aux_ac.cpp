@@ -330,12 +330,107 @@ static void test_native_platforms() {
 }
 #endif
 
+static void test_set_params_retry_on_timeout() {
+  g_mock_millis = 1000;
+  uart::UARTComponent u;
+  AirCon ac;
+  ac.set_uart_parent(&u);
+  ac.initAC();
+  ac.setup();
+
+  // Connect and drain startupSequence
+  push_frame(u, AC_PTYPE_PING, {});
+  for (int i = 0; i < 6; i++) ac.loop();
+  g_mock_millis += 700;
+  ac.loop();  // drop startupSequence cleanly
+  assert(!ac.hasSequence());
+  u.tx_buf.clear();
+
+  // Case 1: First SET_PARAMS gets no ACK (timeout), 2nd attempt gets ACK -> succeeds on retry
+  assert(ac.displayOffSequence());
+  int set_params_attempts = 0;
+  for (int iter = 0; iter < 200; iter++) {
+    ac.loop();
+    if (u.tx_buf.size() >= 10 && u.tx_buf[2] == AC_PTYPE_CMD) {
+      uint8_t cmd = u.tx_buf[8];
+      if (cmd == AC_CMD_STATUS_SMALL) {
+        push_frame(u, AC_PTYPE_INFO, make_small_body());
+      } else if (cmd == AC_CMD_SET_PARAMS) {
+        set_params_attempts++;
+        if (set_params_attempts == 1) {
+          // Simulate dropped ACK on 1st attempt: let control step start, then exceed timeout
+          ac.loop();
+          g_mock_millis += 700;
+        } else {
+          // 2nd attempt succeeds with matching CRC ACK
+          push_frame(u, AC_PTYPE_INFO, {0x01, AC_CMD_SET_PARAMS,
+                                        u.tx_buf[u.tx_buf.size() - 2],
+                                        u.tx_buf[u.tx_buf.size() - 1]});
+        }
+      }
+      u.tx_buf.clear();
+    }
+  }
+  assert(set_params_attempts == 2);
+  assert(!ac.hasSequence());
+
+  // Case 2: Both SET_PARAMS attempts time out -> stops after 2 total attempts (no infinite retry)
+  assert(ac.displayOnSequence());
+  int fail_attempts = 0;
+  for (int iter = 0; iter < 200; iter++) {
+    ac.loop();
+    if (u.tx_buf.size() >= 10 && u.tx_buf[2] == AC_PTYPE_CMD) {
+      uint8_t cmd = u.tx_buf[8];
+      if (cmd == AC_CMD_STATUS_SMALL) {
+        push_frame(u, AC_PTYPE_INFO, make_small_body());
+      } else if (cmd == AC_CMD_SET_PARAMS) {
+        fail_attempts++;
+        ac.loop();
+        g_mock_millis += 700;  // always time out
+      }
+      u.tx_buf.clear();
+    }
+  }
+  assert(fail_attempts == 2);
+  assert(!ac.hasSequence());
+
+  // Case 3: SET_PARAMS ACK succeeds, only final post-status times out -> must NOT resend SET_PARAMS
+  assert(ac.displayOffSequence());
+  int post_status_attempts = 0;
+  int small_replies = 0;
+  for (int iter = 0; iter < 200; iter++) {
+    ac.loop();
+    if (u.tx_buf.size() >= 10 && u.tx_buf[2] == AC_PTYPE_CMD) {
+      uint8_t cmd = u.tx_buf[8];
+      if (cmd == AC_CMD_STATUS_SMALL) {
+        small_replies++;
+        if (small_replies == 1) {
+          push_frame(u, AC_PTYPE_INFO, make_small_body());
+        } else {
+          // Final status after ACK times out
+          ac.loop();
+          g_mock_millis += 700;
+        }
+      } else if (cmd == AC_CMD_SET_PARAMS) {
+        post_status_attempts++;
+        push_frame(u, AC_PTYPE_INFO, {0x01, AC_CMD_SET_PARAMS,
+                                      u.tx_buf[u.tx_buf.size() - 2],
+                                      u.tx_buf[u.tx_buf.size() - 1]});
+      }
+      u.tx_buf.clear();
+    }
+  }
+  assert(post_status_attempts == 1);
+  assert(!ac.hasSequence());
+}
+
 int main() {
   test_packet_validation_and_bounds();
   test_ping_isolation_nonblocking_and_periodic_tolerance();
   test_transaction_isolation_and_command_coalescing();
   test_disconnect_rollover_and_connectivity_sensor();
   test_control_optimistic_boot_spikes_and_dedup();
+  test_set_params_retry_on_timeout();
 #if defined(USE_SWITCH) && defined(USE_SELECT) && defined(USE_NUMBER)
   test_native_platforms();
 #endif

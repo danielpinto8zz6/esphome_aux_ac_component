@@ -752,6 +752,7 @@ namespace esphome
             uint32_t msec;                  // время старта текущего шага последовательности (для входящего пакета и паузы)
             bool started;                   // флаг запуска шага (вместо проверки msec == 0, безопасен при переполнении millis())
             uint8_t group_id;               // идентификатор транзакции для изолированной отмены при ошибке/таймауте
+            uint8_t retries_left;           // оставшееся число автоматических повторов для SET_PARAMS
         };
         /*****************************************************************************************************************************************************/
 
@@ -850,6 +851,10 @@ namespace esphome
             uint8_t _next_group_id = 0;
             // копия последнего отправленного пакета команды для проверки CRC в ответе
             packet_t _last_sent_cmd_packet;
+            // состояние активной команды SET_PARAMS для однократного автоповтора при сбое/таймауте
+            ac_command_t _in_flight_cmd;
+            uint8_t _in_flight_cmd_group_id = 0;
+            uint8_t _in_flight_cmd_retries_left = 0;
 
             // флаг успешного выполнения стартовой последовательности команд
             bool _startupSequenceComplete = false;
@@ -877,17 +882,18 @@ namespace esphome
 
             // добавляет шаг в последовательность команд
             // возвращает false, если не нашлось места для шага
-            bool _addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)() = nullptr, const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT, uint8_t group_id = 0);
+            bool _addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)() = nullptr, const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT, uint8_t group_id = 0, uint8_t retries_left = 0);
 
             // добавляет в последовательность шаг с задержкой
             bool _addSequenceDelayStep(uint16_t timeout, uint8_t group_id = 0);
 
             // добавляет в последовательность функциональный шаг
-            bool _addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT, uint8_t group_id = 0);
+            bool _addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT, uint8_t group_id = 0, uint8_t retries_left = 0);
 
-            // внутренние хелперы добавления шагов статуса в заданную группу транзакции
+            // внутренние хелперы добавления шагов статуса и команды в заданную группу транзакции
             bool _enqueueStatusSmall(uint8_t group_id);
             bool _enqueueStatusBig(uint8_t group_id);
+            bool _enqueueCommandSequence(const ac_command_t *cmd, uint8_t retries_left);
 
             // выполняет всю логику очередного шага последовательности команд
             void _doSequence();

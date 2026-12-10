@@ -48,6 +48,7 @@ namespace esphome
             item.msec = 0;
             item.started = false;
             item.group_id = 0;
+            item.retries_left = 0;
             _clearCommand(&item.cmd);
         }
 
@@ -60,6 +61,9 @@ namespace esphome
             _sequence_head = 0;
             _sequence_count = 0;
             _clearPacket(&_last_sent_cmd_packet);
+            _clearCommand(&_in_flight_cmd);
+            _in_flight_cmd_group_id = 0;
+            _in_flight_cmd_retries_left = 0;
         }
 
         void AirCon::_advanceSequenceStep()
@@ -75,7 +79,41 @@ namespace esphome
         {
             if (_sequence_count == 0)
                 return;
+
             uint8_t failed_group = _sequence[_sequence_head].group_id;
+            bool should_retry = false;
+            ac_command_t retry_cmd;
+            uint8_t retry_left = 0;
+
+            if (failed_group != 0)
+            {
+                // Проверяем, была ли активная неотправленная или неподтверждённая команда SET_PARAMS в этой группе
+                if (_in_flight_cmd_group_id == failed_group && _in_flight_cmd_retries_left > 0)
+                {
+                    should_retry = true;
+                    retry_cmd = _in_flight_cmd;
+                    retry_left = _in_flight_cmd_retries_left - 1;
+                }
+                else
+                {
+                    for (uint8_t offset = 0; offset < _sequence_count; offset++)
+                    {
+                        uint8_t idx = (_sequence_head + offset) % AC_SEQUENCE_MAX_LEN;
+                        if (_sequence[idx].group_id != failed_group)
+                            break;
+                        if (_sequence[idx].item_type == AC_SIT_FUNC &&
+                            _sequence[idx].func == &AirCon::sq_requestDoCommand &&
+                            _sequence[idx].retries_left > 0)
+                        {
+                            should_retry = true;
+                            retry_cmd = _sequence[idx].cmd;
+                            retry_left = _sequence[idx].retries_left - 1;
+                            break;
+                        }
+                    }
+                }
+            }
+
             if (failed_group == 0)
             {
                 _advanceSequenceStep();
@@ -87,7 +125,19 @@ namespace esphome
                     _advanceSequenceStep();
                 }
             }
+
+            if (_in_flight_cmd_group_id == failed_group)
+            {
+                _in_flight_cmd_group_id = 0;
+                _in_flight_cmd_retries_left = 0;
+            }
             _clearPacket(&_last_sent_cmd_packet);
+
+            if (should_retry && get_has_connection())
+            {
+                ESP_LOGW(TAG, "Sequence: retrying failed SET_PARAMS command (retries remaining: %u)", retry_left);
+                _enqueueCommandSequence(&retry_cmd, retry_left);
+            }
         }
 
         bool AirCon::_hasFreeSequenceStep() const
@@ -100,7 +150,7 @@ namespace esphome
             return (AC_SEQUENCE_MAX_LEN - _sequence_count);
         }
 
-        bool AirCon::_addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout, uint8_t group_id)
+        bool AirCon::_addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout, uint8_t group_id, uint8_t retries_left)
         {
             if (!_hasFreeSequenceStep())
                 return false; // если места нет, то уходим
@@ -127,6 +177,7 @@ namespace esphome
 
             _sequence[step].func = func;
             _sequence[step].group_id = (group_id != 0) ? group_id : _allocSequenceGroup();
+            _sequence[step].retries_left = retries_left;
             if (cmd != nullptr)
                 _sequence[step].cmd = *cmd; // так как в структуре команды только простые типы, то можно вот так присваивать
 
@@ -136,12 +187,12 @@ namespace esphome
 
         bool AirCon::_addSequenceDelayStep(uint16_t timeout, uint8_t group_id)
         {
-            return this->_addSequenceStep(AC_SIT_DELAY, nullptr, nullptr, timeout, group_id);
+            return this->_addSequenceStep(AC_SIT_DELAY, nullptr, nullptr, timeout, group_id, 0);
         }
 
-        bool AirCon::_addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout, uint8_t group_id)
+        bool AirCon::_addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd, uint16_t timeout, uint8_t group_id, uint8_t retries_left)
         {
-            return this->_addSequenceStep(AC_SIT_FUNC, func, cmd, timeout, group_id);
+            return this->_addSequenceStep(AC_SIT_FUNC, func, cmd, timeout, group_id, retries_left);
         }
 
         bool AirCon::_enqueueStatusSmall(uint8_t group_id)
@@ -1364,8 +1415,12 @@ namespace esphome
             if (_outPacket.bytesLoaded > 0)
                 return true;
 
-            _fillSetCommand(true, &_outPacket, &_sequence[_sequence_head].cmd);
+            sequence_item_t &curr = _sequence[_sequence_head];
+            _fillSetCommand(true, &_outPacket, &curr.cmd);
             _copyPacket(&_last_sent_cmd_packet, &_outPacket);
+            _in_flight_cmd = curr.cmd;
+            _in_flight_cmd_group_id = curr.group_id;
+            _in_flight_cmd_retries_left = curr.retries_left;
 
             // Отчитываемся в лог
             ESP_LOGV(TAG, "Sequence [step %u]: doCommand request generated:", _sequence_head);
@@ -1401,6 +1456,9 @@ namespace esphome
             if (relevant)
             {
                 ESP_LOGV(TAG, "Sequence [step %u]: correct doCommand packet received", _sequence_head);
+                // команда подтверждена кондиционером — сбрасываем in-flight retry, чтобы сбой финального статуса не повторил SET_PARAMS
+                _in_flight_cmd_group_id = 0;
+                _in_flight_cmd_retries_left = 0;
                 _advanceSequenceStep();
             }
             else
@@ -2562,6 +2620,49 @@ namespace esphome
             return true;
         }
 
+        bool AirCon::_enqueueCommandSequence(const ac_command_t *cmd, uint8_t retries_left)
+        {
+            // проверяем наличие места под все 6 шагов заранее, чтобы не оставлять частичную последовательность
+            if (_getFreeSequenceSpace() < 6)
+            {
+                ESP_LOGW(TAG, "commandSequence: not enough space in command sequence. Sequence steps doesn't loaded.");
+                return false;
+            }
+
+            uint8_t group_id = _allocSequenceGroup();
+
+            // добавление начального запроса маленького статусного пакета в последовательность команд
+            if (!_enqueueStatusSmall(group_id))
+            {
+                ESP_LOGW(TAG, "commandSequence: error with first small status sequence.");
+                return false;
+            }
+
+            /*************************************** set params request ***********************************************/
+            if (!_addSequenceFuncStep(&AirCon::sq_requestDoCommand, cmd, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id, retries_left))
+            {
+                ESP_LOGW(TAG, "commandSequence: request sequence step fail.");
+                return false;
+            }
+            /*************************************** set params control ***********************************************/
+            if (!_addSequenceFuncStep(&AirCon::sq_controlDoCommand, nullptr, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id, 0))
+            {
+                ESP_LOGW(TAG, "commandSequence: control sequence step fail.");
+                return false;
+            }
+            /**************************************************************************************/
+
+            // добавление финального запроса маленького статусного пакета в последовательность команд
+            if (!_enqueueStatusSmall(group_id))
+            {
+                ESP_LOGW(TAG, "commandSequence: error with last small status sequence.");
+                return false;
+            }
+
+            ESP_LOGV(TAG, "commandSequence: loaded to sequence");
+            return true;
+        }
+
         bool AirCon::commandSequence(const ac_command_t *cmd)
         {
             if (cmd == nullptr)
@@ -2588,45 +2689,7 @@ namespace esphome
                 }
             }
 
-            // проверяем наличие места под все 6 шагов заранее, чтобы не оставлять частичную последовательность
-            if (_getFreeSequenceSpace() < 6)
-            {
-                ESP_LOGW(TAG, "commandSequence: not enough space in command sequence. Sequence steps doesn't loaded.");
-                return false;
-            }
-
-            uint8_t group_id = _allocSequenceGroup();
-
-            // добавление начального запроса маленького статусного пакета в последовательность команд
-            if (!_enqueueStatusSmall(group_id))
-            {
-                ESP_LOGW(TAG, "commandSequence: error with first small status sequence.");
-                return false;
-            }
-
-            /*************************************** set params request ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_requestDoCommand, cmd, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
-            {
-                ESP_LOGW(TAG, "commandSequence: request sequence step fail.");
-                return false;
-            }
-            /*************************************** set params control ***********************************************/
-            if (!_addSequenceFuncStep(&AirCon::sq_controlDoCommand, nullptr, AC_SEQUENCE_DEFAULT_TIMEOUT, group_id))
-            {
-                ESP_LOGW(TAG, "commandSequence: control sequence step fail.");
-                return false;
-            }
-            /**************************************************************************************/
-
-            // добавление финального запроса маленького статусного пакета в последовательность команд
-            if (!_enqueueStatusSmall(group_id))
-            {
-                ESP_LOGW(TAG, "commandSequence: error with last small status sequence.");
-                return false;
-            }
-
-            ESP_LOGV(TAG, "commandSequence: loaded to sequence");
-            return true;
+            return _enqueueCommandSequence(cmd, 1);
         }
 
         bool AirCon::powerSequence(ac_power pwr)
