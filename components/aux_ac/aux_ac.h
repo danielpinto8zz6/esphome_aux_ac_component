@@ -755,8 +755,8 @@ namespace esphome
  * Пауза в последовательности задается значением timeout элемента AC_DELAY. Никакие другие параметры такого элемента можно не заполнять.
  *
  **/
-// максимальная длина последовательности; больше вроде бы не требовалось
-#define AC_SEQUENCE_MAX_LEN 0x0F
+// максимальная длина кольцевого буфера последовательности команд
+#define AC_SEQUENCE_MAX_LEN 24
 
 // дефолтный таймаут входящего пакета в миллисекундах
 // если для входящего пакета в последовательности указан таймаут 0, то используется значение по-умолчанию
@@ -927,58 +927,65 @@ namespace esphome
                 return power_limitation_value;
             }
 
-            // последовательность пакетов текущий шаг в последовательности
+            // кольцевой буфер последовательности команд
             sequence_item_t _sequence[AC_SEQUENCE_MAX_LEN];
-            uint8_t _sequence_current_step;
+            uint8_t _sequence_head = 0;
+            uint8_t _sequence_count = 0;
+            // копия последнего отправленного пакета команды для проверки CRC в ответе
+            packet_t _last_sent_cmd_packet;
 
             // флаг успешного выполнения стартовой последовательности команд
             bool _startupSequenceComplete = false;
+
+            // очистка одного элемента последовательности
+            void _clearSequenceItem(sequence_item_t &item)
+            {
+                item.item_type = AC_SIT_NONE;
+                item.func = nullptr;
+                item.timeout = 0;
+                item.msec = 0;
+                item.packet_type = AC_SPT_CLEAR;
+                _clearPacket(&item.packet);
+                _clearCommand(&item.cmd);
+            }
 
             // очистка последовательности команд
             void _clearSequence()
             {
                 for (uint8_t i = 0; i < AC_SEQUENCE_MAX_LEN; i++)
                 {
-                    _sequence[i].item_type = AC_SIT_NONE;
-                    _sequence[i].func = nullptr;
-                    _sequence[i].timeout = 0;
-                    _sequence[i].msec = 0;
-                    _sequence[i].packet_type = AC_SPT_CLEAR;
-                    _clearPacket(&_sequence[i].packet);
-                    _clearCommand(&_sequence[i].cmd);
+                    _clearSequenceItem(_sequence[i]);
                 }
-                _sequence_current_step = 0;
+                _sequence_head = 0;
+                _sequence_count = 0;
+                _clearPacket(&_last_sent_cmd_packet);
+            }
+
+            // завершает текущий шаг и сдвигает голову кольцевого буфера
+            void _advanceSequenceStep()
+            {
+                if (_sequence_count == 0)
+                    return;
+                _clearSequenceItem(_sequence[_sequence_head]);
+                _sequence_head = (_sequence_head + 1) % AC_SEQUENCE_MAX_LEN;
+                _sequence_count--;
             }
 
             // проверяет, есть ли свободные шаги в последовательности команд
-            bool _hasFreeSequenceStep()
+            bool _hasFreeSequenceStep() const
             {
-                return (_getNextFreeSequenceStep() < AC_SEQUENCE_MAX_LEN);
-            }
-
-            // возвращает индекс первого пустого шага последовательности команд
-            uint8_t _getNextFreeSequenceStep()
-            {
-                for (size_t i = 0; i < AC_SEQUENCE_MAX_LEN; i++)
-                {
-                    if (_sequence[i].item_type == AC_SIT_NONE)
-                    {
-                        return i;
-                    }
-                }
-                // если свободных слотов нет, то возвращаем значение за пределом диапазона
-                return AC_SEQUENCE_MAX_LEN;
+                return (_sequence_count < AC_SEQUENCE_MAX_LEN);
             }
 
             // возвращает количество свободных шагов в последовательности
-            uint8_t _getFreeSequenceSpace()
+            uint8_t _getFreeSequenceSpace() const
             {
-                return (AC_SEQUENCE_MAX_LEN - _getNextFreeSequenceStep());
+                return (AC_SEQUENCE_MAX_LEN - _sequence_count);
             }
 
             // добавляет шаг в последовательность команд
             // возвращает false, если не нашлось места для шага
-            bool _addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)() = nullptr, ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT)
+            bool _addSequenceStep(const sequence_item_type_t item_type, bool (AirCon::*func)() = nullptr, const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT)
             {
                 if (!_hasFreeSequenceStep())
                     return false; // если места нет, то уходим
@@ -993,7 +1000,8 @@ namespace esphome
                     return false;
                 }
 
-                uint8_t step = _getNextFreeSequenceStep();
+                uint8_t step = (_sequence_head + _sequence_count) % AC_SEQUENCE_MAX_LEN;
+                _clearSequenceItem(_sequence[step]);
 
                 _sequence[step].item_type = item_type;
 
@@ -1006,6 +1014,7 @@ namespace esphome
                 if (cmd != nullptr)
                     _sequence[step].cmd = *cmd; // так как в структуре команды только простые типы, то можно вот так присваивать
 
+                _sequence_count++;
                 return true;
             }
 
@@ -1016,7 +1025,7 @@ namespace esphome
             }
 
             // добавляет в последовательность функциональный шаг
-            bool _addSequenceFuncStep(bool (AirCon::*func)(), ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT)
+            bool _addSequenceFuncStep(bool (AirCon::*func)(), const ac_command_t *cmd = nullptr, uint16_t timeout = AC_SEQUENCE_DEFAULT_TIMEOUT)
             {
                 return this->_addSequenceStep(AC_SIT_FUNC, func, cmd, timeout);
             }
@@ -1027,55 +1036,45 @@ namespace esphome
                 if (!hasSequence())
                     return;
 
-                // если шаг уже максимальный из возможных
-                if (_sequence_current_step >= AC_SEQUENCE_MAX_LEN)
-                {
-                    // значит последовательность закончилась, надо её очистить
-                    // при очистке последовательности будет и _sequence_current_step обнулён
-                    _debugMsg(F("Sequence [step %u]: maximum step reached"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
-                    _clearSequence();
-                    return;
-                }
+                sequence_item_t &curr = _sequence[_sequence_head];
 
                 // смотрим тип текущего элемента в последовательности
-                switch (_sequence[_sequence_current_step].item_type)
+                switch (curr.item_type)
                 {
                 case AC_SIT_FUNC:
                 {
                     // если указатель на функцию пустой, то прерываем последовательность
-                    if (_sequence[_sequence_current_step].func == nullptr)
+                    if (curr.func == nullptr)
                     {
-                        _debugMsg(F("Sequence [step %u]: function pointer is NULL, sequence broken"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_current_step);
+                        _debugMsg(F("Sequence [step %u]: function pointer is NULL, sequence broken"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
                         _clearSequence();
                         return;
                     }
 
-                    // сохраняем время начала паузы
-                    if (_sequence[_sequence_current_step].msec == 0)
+                    // сохраняем время начала шага
+                    if (curr.msec == 0)
                     {
-                        _sequence[_sequence_current_step].msec = millis();
-                        _debugMsg(F("Sequence [step %u]: step started"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
+                        curr.msec = millis();
+                        _debugMsg(F("Sequence [step %u]: step started"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
                     }
 
                     // если таймаут не указан, берем значение по-умолчанию
-                    if (_sequence[_sequence_current_step].timeout == 0)
-                        _sequence[_sequence_current_step].timeout = AC_SEQUENCE_DEFAULT_TIMEOUT;
+                    if (curr.timeout == 0)
+                        curr.timeout = AC_SEQUENCE_DEFAULT_TIMEOUT;
 
                     // если время вышло, то отчитываемся в лог и очищаем последовательность
-                    if (millis() - _sequence[_sequence_current_step].msec >= _sequence[_sequence_current_step].timeout)
+                    if (millis() - curr.msec >= curr.timeout)
                     {
-                        _debugMsg(F("Sequence  [step %u]: step timed out (it took %u ms instead of %u ms)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_current_step, millis() - _sequence[_sequence_current_step].msec, _sequence[_sequence_current_step].timeout);
+                        _debugMsg(F("Sequence  [step %u]: step timed out (it took %u ms instead of %u ms)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head, millis() - curr.msec, curr.timeout);
                         _clearSequence();
                         return;
                     }
 
                     // можно вызывать функцию
-                    // она самомтоятельно загружает отправляемые/полученные пакеты в packet последовательности
-                    // а также самостоятельно увеличивает счетчик шагов последовательности _sequence_current_step
-                    // единственное исключение - таймауты
-                    if (!(this->*_sequence[_sequence_current_step].func)())
+                    // она самостоятельно сдвигает голову очереди _advanceSequenceStep()
+                    if (!(this->*curr.func)())
                     {
-                        _debugMsg(F("Sequence  [step %u]: error was occur in step function"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_current_step, millis() - _sequence[_sequence_current_step].msec);
+                        _debugMsg(F("Sequence  [step %u]: error was occur in step function"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head, millis() - curr.msec);
                         _clearSequence();
                         return;
                     }
@@ -1088,17 +1087,17 @@ namespace esphome
                     // начало паузы сохраняется в параметре msec
 
                     // сохраняем время начала паузы
-                    if (_sequence[_sequence_current_step].msec == 0)
+                    if (curr.msec == 0)
                     {
-                        _sequence[_sequence_current_step].msec = millis();
-                        _debugMsg(F("Sequence [step %u]: begin delay (%u ms)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step, _sequence[_sequence_current_step].timeout);
+                        curr.msec = millis();
+                        _debugMsg(F("Sequence [step %u]: begin delay (%u ms)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head, curr.timeout);
                     }
 
                     // если время вышло, то переходим на следующий шаг
-                    if (millis() - _sequence[_sequence_current_step].msec >= _sequence[_sequence_current_step].timeout)
+                    if (millis() - curr.msec >= curr.timeout)
                     {
-                        _debugMsg(F("Sequence  [step %u]: delay culminated (plan = %u ms, fact = %u ms)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step, _sequence[_sequence_current_step].timeout, millis() - _sequence[_sequence_current_step].msec);
-                        _sequence_current_step++;
+                        _debugMsg(F("Sequence  [step %u]: delay culminated (plan = %u ms, fact = %u ms)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head, curr.timeout, millis() - curr.msec);
+                        _advanceSequenceStep();
                     }
                     break;
                 }
@@ -1106,7 +1105,7 @@ namespace esphome
                 case AC_SIT_NONE: // шаги закончились
                 default:          // или какой-то мусор в последовательности
                     // надо очистить последовательность и уходить
-                    _debugMsg(F("Sequence [step %u]: sequence complete"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
+                    _debugMsg(F("Sequence [step %u]: sequence complete"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
                     _clearSequence();
                     break;
                 }
@@ -1916,52 +1915,21 @@ namespace esphome
                 _setCRC16(pack);
             }
 
-            /** заполняет пакет по ссылке командой установки параметров
-             *
-             * указатель на пакет может отсутствовать, тогда заполняется _outPacket
-             * указатель на команду также может отсутствовать, тогда используется текущее состояние из _current_ac_state
-             * все *__UNTOUCHED параметры заполняются из _current_ac_state
-             **/
-            void _fillSetCommand(bool clrPacket = false, packet_t *pack = nullptr, ac_state_t *cmd = nullptr)
+            // вспомогательная функция для заполнения полей тела пакета без расчёта CRC и без изменения cmd
+            void _applyCommandToPacket(packet_t *pack, const ac_state_t *cmd)
             {
-                // по умолчанию заполняем исходящий пакет
-                if (pack == nullptr)
-                    pack = &_outPacket;
-
-                // очищаем пакет, если это указано
-                if (clrPacket)
-                    _clearPacket(pack);
-
-                // заполняем его параметрами из _current_ac_state
-                if (cmd != &_current_ac_state)
-                    _fillSetCommand(false, pack, &_current_ac_state);
-
-                // если команда не указана, значит выходим
                 if (cmd == nullptr)
                     return;
-
-                // команда указана, дополнительно внесем в пакет те параметры, которые установлены в команде
-                // присваиваем параметры пакета
-                pack->msec = millis();
-                pack->header->start_byte = AC_PACKET_START_BYTE;
-                pack->header->wifi = AC_PACKET_ANSWER; // для исходящего пакета ставим признак ответа
-                pack->header->packet_type = AC_PTYPE_CMD;
-                pack->header->body_length = 0x0F; // тело команды 15 (0x0F) байт, как у Small status
-                pack->body = &(pack->data[AC_HEADER_SIZE]);
-                pack->body[0] = AC_CMD_SET_PARAMS; // устанавливаем параметры
-                pack->body[1] = 0x01;              // он всегда 0x01
-                pack->bytesLoaded = AC_HEADER_SIZE + pack->header->body_length + 2;
 
                 // целевая температура кондиционера
                 if (cmd->temp_target_matter)
                 {
-                    // устраняем выход за границы диапазона (это ограничение самого кондиционера)
-                    cmd->temp_target = _temp_target_normalise(cmd->temp_target);
+                    float temp_target = _temp_target_normalise(cmd->temp_target);
                     // целая часть температуры
-                    pack->body[2] = (pack->body[2] & ~AC_TEMP_TARGET_INT_PART_MASK) | (((uint8_t)(cmd->temp_target) - 8) << 3);
+                    pack->body[2] = (pack->body[2] & ~AC_TEMP_TARGET_INT_PART_MASK) | (((uint8_t)(temp_target) - 8) << 3);
 
                     // дробная часть температуры
-                    if (cmd->temp_target - (uint8_t)(cmd->temp_target) >= 0.5)
+                    if (temp_target - (uint8_t)(temp_target) >= 0.5)
                     {
                         pack->body[4] = (pack->body[4] | AC_TEMP_TARGET_FRAC_PART_MASK);
                     }
@@ -1969,14 +1937,14 @@ namespace esphome
                     {
                         pack->body[4] = (pack->body[4] & ~AC_TEMP_TARGET_FRAC_PART_MASK);
                     }
-                    pack->body[14] = ((uint8_t)(cmd->temp_target * 10)) % 10;
+                    pack->body[14] = ((uint8_t)(temp_target * 10)) % 10;
                 }
 
                 // значение ограничения мощности инвертора
                 if ((cmd->power_lim_value != AC_POWLIMVAL_UNTOUCHED))
                 {
-                    cmd->power_lim_value = _power_limitation_value_normalise(cmd->power_lim_value);
-                    pack->body[13] = (pack->body[13] & ~AC_POWLIMVAL_MASK) | (cmd->power_lim_value & AC_POWLIMVAL_MASK);
+                    uint8_t power_lim_value = _power_limitation_value_normalise(cmd->power_lim_value);
+                    pack->body[13] = (pack->body[13] & ~AC_POWLIMVAL_MASK) | (power_lim_value & AC_POWLIMVAL_MASK);
                 }
 
                 // включение/выключение ограничения мощности инвертора
@@ -1984,10 +1952,6 @@ namespace esphome
                 {
                     pack->body[13] = (pack->body[13] & ~AC_POWLIMSTAT_MASK) | (cmd->power_lim_state & AC_POWLIMSTAT_MASK);
                 }
-
-                //  обнулить счетчик минут с последней команды
-                // GK: считаю, что так делать не надо. Штатный wifi-модуль не сбрасывает счетчик минут.
-                // pack->body[4] &= ~ AC_MIN_COUNTER_MASK ;
 
                 // вертикальные жалюзи
                 if (cmd->louver.louver_v != AC_LOUVERV_UNTOUCHED)
@@ -2068,8 +2032,41 @@ namespace esphome
                 {
                     pack->body[12] = (pack->body[12] & ~AC_MILDEW_MASK) | cmd->mildew;
                 }
+            }
 
-                // рассчитываем и записываем в пакет CRC
+            /** заполняет пакет по ссылке командой установки параметров
+             *
+             * указатель на пакет может отсутствовать, тогда заполняется _outPacket
+             * указатель на команду также может отсутствовать, тогда используется текущее состояние из _current_ac_state
+             * все *__UNTOUCHED параметры заполняются из _current_ac_state
+             **/
+            void _fillSetCommand(bool clrPacket = false, packet_t *pack = nullptr, const ac_state_t *cmd = nullptr)
+            {
+                // по умолчанию заполняем исходящий пакет
+                if (pack == nullptr)
+                    pack = &_outPacket;
+
+                // очищаем пакет, если это указано
+                if (clrPacket)
+                    _clearPacket(pack);
+
+                // присваиваем параметры пакета
+                pack->msec = millis();
+                pack->header->start_byte = AC_PACKET_START_BYTE;
+                pack->header->wifi = AC_PACKET_ANSWER; // для исходящего пакета ставим признак ответа
+                pack->header->packet_type = AC_PTYPE_CMD;
+                pack->header->body_length = 0x0F; // тело команды 15 (0x0F) байт, как у Small status
+                pack->body = &(pack->data[AC_HEADER_SIZE]);
+                pack->body[0] = AC_CMD_SET_PARAMS; // устанавливаем параметры
+                pack->body[1] = 0x01;              // он всегда 0x01
+                pack->bytesLoaded = AC_HEADER_SIZE + pack->header->body_length + 2;
+
+                // заполняем базовыми параметрами из _current_ac_state, затем поверх применяем cmd
+                _applyCommandToPacket(pack, &_current_ac_state);
+                if (cmd != nullptr && cmd != &_current_ac_state)
+                    _applyCommandToPacket(pack, cmd);
+
+                // рассчитываем и записываем в пакет CRC один раз
                 pack->crc = (packet_crc_t *)&(pack->data[AC_HEADER_SIZE + pack->header->body_length]);
                 _setCRC16(pack);
             }
@@ -2082,15 +2079,13 @@ namespace esphome
                     return true;
 
                 _fillStatusSmall(&_outPacket);
-                _fillStatusSmall(&_sequence[_sequence_current_step].packet);
-                _sequence[_sequence_current_step].packet_type = AC_SPT_SENT_PACKET;
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: small status request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
+                _debugMsg(F("Sequence [step %u]: small status request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
-                // увеличиваем текущий шаг
-                _sequence_current_step++;
+                // переходим к следующему шагу
+                _advanceSequenceStep();
                 return true;
             }
 
@@ -2117,10 +2112,6 @@ namespace esphome
                 if (_inPacket.header->packet_type == AC_PTYPE_PING || _isUnsolicitedPeriodicPacket(_inPacket))
                     return true;
 
-                // сохраняем полученный пакет в последовательность, чтобы на возможных следующих шагах с ним можно было работать
-                _copyPacket(&_sequence[_sequence_current_step].packet, &_inPacket);
-                _sequence[_sequence_current_step].packet_type = AC_SPT_RECEIVED_PACKET;
-
                 // проверяем ответ
                 bool relevant = true;
                 relevant = (relevant && (_inPacket.header->packet_type == AC_PTYPE_INFO));
@@ -2136,13 +2127,13 @@ namespace esphome
                     _copyPacket(&_last_raw_data.last_small_info_packet, &_inPacket);
 
                     // отчитываемся в лог и переходим к следующему шагу
-                    _debugMsg(F("Sequence [step %u]: correct small status packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
-                    _sequence_current_step++;
+                    _debugMsg(F("Sequence [step %u]: correct small status packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                    _advanceSequenceStep();
                 }
                 else
                 {
                     // если пакет не подходящий, то отчитываемся в лог...
-                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_current_step);
+                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
                     _debugMsg(F("Incoming packet:"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     _debugMsg(F("Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X"), ESPHOME_LOG_LEVEL_WARN, __LINE__, AC_PTYPE_INFO, AC_CMD_STATUS_SMALL);
@@ -2159,15 +2150,13 @@ namespace esphome
                     return true;
 
                 _fillStatusBig(&_outPacket);
-                _fillStatusBig(&_sequence[_sequence_current_step].packet);
-                _sequence[_sequence_current_step].packet_type = AC_SPT_SENT_PACKET;
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: big status request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
+                _debugMsg(F("Sequence [step %u]: big status request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
-                // увеличиваем текущий шаг
-                _sequence_current_step++;
+                // переходим к следующему шагу
+                _advanceSequenceStep();
                 return true;
             }
 
@@ -2181,10 +2170,6 @@ namespace esphome
                 // Пинги и периодические пакеты игнорируем
                 if (_inPacket.header->packet_type == AC_PTYPE_PING || _isUnsolicitedPeriodicPacket(_inPacket))
                     return true;
-
-                // сохраняем полученный пакет в последовательность, чтобы на возможных следующих шагах с ним можно было работать
-                _copyPacket(&_sequence[_sequence_current_step].packet, &_inPacket);
-                _sequence[_sequence_current_step].packet_type = AC_SPT_RECEIVED_PACKET;
 
                 // проверяем ответ
                 bool relevant = true;
@@ -2201,13 +2186,13 @@ namespace esphome
                     _copyPacket(&_last_raw_data.last_big_info_packet, &_inPacket);
 
                     // отчитываемся в лог и переходим к следующему шагу
-                    _debugMsg(F("Sequence [step %u]: correct big status packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
-                    _sequence_current_step++;
+                    _debugMsg(F("Sequence [step %u]: correct big status packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                    _advanceSequenceStep();
                 }
                 else
                 {
                     // если пакет не подходящий, то отчитываемся в лог...
-                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_current_step);
+                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
                     _debugMsg(F("Incoming packet:"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     _debugMsg(F("Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X"), ESPHOME_LOG_LEVEL_WARN, __LINE__, AC_PTYPE_INFO, AC_CMD_STATUS_BIG);
@@ -2223,16 +2208,15 @@ namespace esphome
                 if (_outPacket.bytesLoaded > 0)
                     return true;
 
-                _fillSetCommand(true, &_outPacket, &_sequence[_sequence_current_step].cmd);
-                _fillSetCommand(true, &_sequence[_sequence_current_step].packet, &_sequence[_sequence_current_step].cmd);
-                _sequence[_sequence_current_step].packet_type = AC_SPT_SENT_PACKET;
+                _fillSetCommand(true, &_outPacket, &_sequence[_sequence_head].cmd);
+                _copyPacket(&_last_sent_cmd_packet, &_outPacket);
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: doCommand request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
+                _debugMsg(F("Sequence [step %u]: doCommand request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
-                // увеличиваем текущий шаг
-                _sequence_current_step++;
+                // переходим к следующему шагу
+                _advanceSequenceStep();
                 return true;
             }
 
@@ -2247,10 +2231,6 @@ namespace esphome
                 if (_inPacket.header->packet_type == AC_PTYPE_PING || _isUnsolicitedPeriodicPacket(_inPacket))
                     return true;
 
-                // сохраняем полученный пакет в последовательность, чтобы на возможных следующих шагах с ним можно было работать
-                _copyPacket(&_sequence[_sequence_current_step].packet, &_inPacket);
-                _sequence[_sequence_current_step].packet_type = AC_SPT_RECEIVED_PACKET;
-
                 // проверяем ответ
                 bool relevant = true;
                 relevant = (relevant && (_inPacket.header->packet_type == AC_PTYPE_INFO));
@@ -2258,19 +2238,20 @@ namespace esphome
                 relevant = (relevant && (_inPacket.body[0] == 0x01));
                 relevant = (relevant && (_inPacket.body[1] == AC_CMD_SET_PARAMS));
                 // байты 2 и 3 обычно равны CRC отправленного пакета с командой
-                relevant = (relevant && (_inPacket.body[2] == _sequence[_sequence_current_step - 1].packet.crc->crc[0]));
-                relevant = (relevant && (_inPacket.body[3] == _sequence[_sequence_current_step - 1].packet.crc->crc[1]));
+                relevant = (relevant && (_last_sent_cmd_packet.crc != nullptr));
+                relevant = (relevant && (_inPacket.body[2] == _last_sent_cmd_packet.crc->crc[0]));
+                relevant = (relevant && (_inPacket.body[3] == _last_sent_cmd_packet.crc->crc[1]));
 
                 // если пакет подходит, значит можно переходить к следующему шагу
                 if (relevant)
                 {
-                    _debugMsg(F("Sequence [step %u]: correct doCommand packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
-                    _sequence_current_step++;
+                    _debugMsg(F("Sequence [step %u]: correct doCommand packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                    _advanceSequenceStep();
                 }
                 else
                 {
                     // если пакет не подходящий, то отчитываемся в лог...
-                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_current_step);
+                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
                     _debugMsg(F("Incoming packet:"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     _debugMsg(F("Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X"), ESPHOME_LOG_LEVEL_WARN, __LINE__, AC_PTYPE_INFO, AC_CMD_STATUS_BIG);
@@ -2287,15 +2268,13 @@ namespace esphome
                     return true;
 
                 _copyPacket(&_outPacket, &_outTestPacket);
-                _copyPacket(&_sequence[_sequence_current_step].packet, &_outTestPacket);
-                _sequence[_sequence_current_step].packet_type = AC_SPT_SENT_PACKET;
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: Test Packet request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_current_step);
+                _debugMsg(F("Sequence [step %u]: Test Packet request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
-                // увеличиваем текущий шаг
-                _sequence_current_step++;
+                // переходим к следующему шагу
+                _advanceSequenceStep();
                 return true;
             }
 
@@ -2585,9 +2564,9 @@ namespace esphome
             }
 
             // возвращает, есть ли елементы в последовательности команд
-            bool hasSequence()
+            bool hasSequence() const
             {
-                return (_sequence[0].item_type != AC_SIT_NONE);
+                return (_sequence_count > 0);
             }
 
             // вызывается для публикации нового состояния кондиционера
@@ -3485,6 +3464,13 @@ namespace esphome
                     return false;
                 }
 
+                // проверяем наличие места под все 4 шага заранее, чтобы не оставлять частичную последовательность
+                if (_getFreeSequenceSpace() < 4)
+                {
+                    _debugMsg(F("getStatusBigAndSmall: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    return false;
+                }
+
                 if (!getStatusSmall())
                 {
                     _debugMsg(F("getStatusBigAndSmall: error with small status sequence."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
@@ -3533,7 +3519,7 @@ namespace esphome
              * стандартная последовательность - это запрос маленького статусного пакета, выполнение команды и повторный запрос
              * такого же статуса для проверки, что всё включилось, ну и для обновления интерфейсов всяких связанных компонентов
              **/
-            bool commandSequence(ac_command_t *cmd)
+            bool commandSequence(const ac_command_t *cmd)
             {
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
@@ -3542,17 +3528,17 @@ namespace esphome
                     return false;
                 }
 
+                // проверяем наличие места под все 6 шагов заранее, чтобы не оставлять частичную последовательность
+                if (_getFreeSequenceSpace() < 6)
+                {
+                    _debugMsg(F("commandSequence: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    return false;
+                }
+
                 // добавление начального запроса маленького статусного пакета в последовательность команд
                 if (!getStatusSmall())
                 {
                     _debugMsg(F("commandSequence: error with first small status sequence."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
-                    return false;
-                }
-
-                // есть ли место на запрос в последовательности команд?
-                if (_getFreeSequenceSpace() < 2)
-                {
-                    _debugMsg(F("commandSequence: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     return false;
                 }
 
