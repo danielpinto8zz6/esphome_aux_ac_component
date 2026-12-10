@@ -822,6 +822,8 @@ namespace esphome
             // флаг обмена пакетами с кондиционером (если проходят пинги, значит есть коннект)
             bool _has_connection = false;
             uint32_t _last_ping_ms = 0;
+            uint32_t _connection_timeout_ms = Constants::AC_CONNECTION_TIMEOUT_MS;
+            bool _packet_logging = false;
 
             // входящий и исходящий пакеты
             packet_t _inPacket;
@@ -1229,6 +1231,12 @@ namespace esphome
 
             void set_packet_timeout(uint32_t ms);
             uint32_t get_packet_timeout() { return this->_packet_timeout; }
+
+            void set_connection_timeout(uint32_t ms) { this->_connection_timeout_ms = ms; }
+            uint32_t get_connection_timeout() const { return this->_connection_timeout_ms; }
+
+            void set_packet_logging(bool enabled) { this->_packet_logging = enabled; }
+            bool get_packet_logging() const { return this->_packet_logging; }
 
             void set_optimistic(bool optimistic) { this->_optimistic = optimistic; }
             bool get_optimistic() { return this->_optimistic; }

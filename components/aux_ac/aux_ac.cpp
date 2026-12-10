@@ -558,8 +558,9 @@ namespace esphome
             uint8_t stateByte = 0;         // переменная для временного сохранения текущих параметров сплита для проверки их изменения
             float stateFloat = 0.0;        // переменная для временного сохранения текущих параметров сплита для проверки их изменения
 
-            // вначале выводим полученный пакет в лог, чтобы он шел до информации об ответах и т.п.
-            _debugPrintPacket(&_inPacket, HOLMES_LOG_LEVEL, __LINE__);
+            // вначале выводим полученный пакет в лог, если включено логирование пакетов
+            if (_packet_logging)
+                _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
 
             // разбираем тип пакета
             switch (_inPacket.header->packet_type)
@@ -890,7 +891,8 @@ namespace esphome
 
             this->write_array(pktToSend->data, pktToSend->bytesLoaded);
 
-            _debugPrintPacket(pktToSend, HOLMES_LOG_LEVEL, __LINE__);
+            if (_packet_logging)
+                _debugPrintPacket(pktToSend, ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
             ESP_LOGV(TAG, "Sender: %u bytes sent (%" PRIu32 " ms).", pktToSend->bytesLoaded, millis() - pktToSend->msec);
             if (isPingReply)
                 _clearPingReplyPacket();
@@ -2057,6 +2059,8 @@ namespace esphome
             ESP_LOGCONFIG(TAG, "  [x] Display inverted: %s", TRUEFALSE(this->get_display_inverted()));
             ESP_LOGCONFIG(TAG, "  [x] Optimistic: %s", TRUEFALSE(this->get_optimistic()));
             ESP_LOGCONFIG(TAG, "  [x] Packet timeout: %" PRIu32 "ms", this->get_packet_timeout());
+            ESP_LOGCONFIG(TAG, "  [x] Connection timeout: %" PRIu32 "ms", this->get_connection_timeout());
+            ESP_LOGCONFIG(TAG, "  [x] Packet logging: %s", TRUEFALSE(this->get_packet_logging()));
 
 
             ESP_LOGCONFIG(TAG, "  [?] Is inverter %s", millis() > _update_period + 1000 ? YESNO(_is_inverter) : "pending...");
@@ -3068,7 +3072,7 @@ namespace esphome
             }
 
             // проверка потери связи с кондиционером при длительном отсутствии пингов
-            if (_has_connection && (millis() - _last_ping_ms > Constants::AC_CONNECTION_TIMEOUT_MS))
+            if (_has_connection && (millis() - _last_ping_ms > _connection_timeout_ms))
             {
                 ESP_LOGW(TAG, "Connection lost: no pings from HVAC for %" PRIu32 " ms.", millis() - _last_ping_ms);
                 _has_connection = false;

@@ -93,6 +93,8 @@ ICON_INVERTER_POWER_LIMIT_VALUE = "mdi:meter-electric-outline"
 CONF_INVERTER_POWER_LIMIT_STATE = "inverter_power_limit_state"
 ICON_INVERTER_POWER_LIMIT_STATE = "mdi:meter-electric-outline"
 CONF_CONNECTION_STATE = "connection_state"
+CONF_CONNECTION_TIMEOUT = "connection_timeout"
+CONF_PACKET_LOGGING = "packet_logging"
 
 
 aux_ac_ns = cg.esphome_ns.namespace("aux_ac")
@@ -196,6 +198,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_SHOW_ACTION, default="true"): cv.boolean,
             cv.Optional(CONF_DISPLAY_INVERTED, default="false"): cv.boolean,
             cv.Optional(CONF_TIMEOUT, default=AC_PACKET_TIMEOUT_MIN): validate_packet_timeout,
+            cv.Optional(CONF_CONNECTION_TIMEOUT, default="30s"): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_PACKET_LOGGING, default=False): cv.boolean,
             cv.Optional(CONF_OPTIMISTIC, default="true"): cv.boolean,
             cv.Optional(CONF_INVERTER_POWER_DEPRECATED): cv.invalid(
                 "The name of sensor was changed in v.0.2.9 from 'invertor_power' to 'inverter_power'. Update your config please."
@@ -459,6 +463,8 @@ async def to_code(config):
     cg.add(var.set_show_action(config[CONF_SHOW_ACTION]))
     cg.add(var.set_display_inverted(config[CONF_DISPLAY_INVERTED]))
     cg.add(var.set_packet_timeout(config[CONF_TIMEOUT]))
+    cg.add(var.set_connection_timeout(config[CONF_CONNECTION_TIMEOUT].total_milliseconds))
+    cg.add(var.set_packet_logging(config[CONF_PACKET_LOGGING]))
     cg.add(var.set_optimistic(config[CONF_OPTIMISTIC]))
     if CONF_SUPPORTED_MODES in config:
         cg.add(var.set_supported_modes(config[CONF_SUPPORTED_MODES]))

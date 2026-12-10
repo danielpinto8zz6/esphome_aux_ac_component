@@ -203,6 +203,12 @@ climate:
 
 - **optimistic** (*Optional*, boolean, default ``true``): Whether entity states should be updated immediately after receiving a command from Home Assistant/ESPHome.
 
+- **connection_timeout** (*Optional*, [time](https://esphome.io/guides/configuration-types.html#config-time), default ``30s``): Time without receiving a ping from the HVAC before marking the connection as lost.
+
+- **packet_logging** (*Optional*, boolean, default ``false``): Log raw incoming/outgoing UART packets (`[<=]` / `[=>]`) at `DEBUG` level for troubleshooting or capturing logs with `ac_python_logger`.
+
+- **connection_state** (*Optional*): Diagnostic connectivity binary sensor reporting whether the ESP is actively receiving pings from the HVAC. All options from [Binary Sensor](https://esphome.io/components/binary_sensor/index.html#base-binary-sensor-configuration).
+
 - **indoor_temperature** (*Optional*): Parameters of the room air temperature sensor.
   - **name** (**Required**, string): The name for the temperature sensor.
   - **id** (*Optional*, [ID](https://esphome.io/guides/configuration-types.html#config-id)): Set the ID of this sensor for use in lambdas.
