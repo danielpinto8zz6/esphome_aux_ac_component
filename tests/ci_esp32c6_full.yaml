@@ -1,0 +1,152 @@
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [ aux_ac ]
+
+esphome:
+  name: aux-ac-esp32c6-full
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: esp32c6
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: "test_ssid"
+  password: "test_password"
+
+logger:
+  level: DEBUG
+  hardware_uart: USB_SERIAL_JTAG
+
+api:
+
+uart:
+  id: ac_uart_bus
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 4800
+  data_bits: 8
+  parity: EVEN
+  stop_bits: 1
+
+climate:
+  - platform: aux_ac
+    name: "Full AC"
+    id: aux_id
+    uart_id: ac_uart_bus
+    period: 7s
+    show_action: true
+    display_inverted: true
+    timeout: 200
+    connection_timeout: 30s
+    packet_logging: false
+    optimistic: true
+    connection_state:
+      name: "Connection State"
+    indoor_temperature:
+      name: "Indoor Temperature"
+      internal: false
+    outdoor_temperature:
+      name: "Outdoor Temperature"
+      internal: false
+    inbound_temperature:
+      name: "Inbound Temperature"
+    outbound_temperature:
+      name: "Outbound Temperature"
+    compressor_temperature:
+      name: "Compressor Temperature"
+    display_state:
+      name: "Display State"
+    defrost_state:
+      name: "Defrost State"
+    inverter_power:
+      name: "Inverter Power"
+    inverter_power_limit_value:
+      name: "Inverter Power Limit Value"
+    inverter_power_limit_state:
+      name: "Inverter Power Limit State"
+    preset_reporter:
+      name: "Preset Reporter"
+    actual_fan_speed:
+      name: "Actual Fan Speed"
+      off_percent: 0
+      mute_percent: 20
+      low_percent: 40
+      mid_percent: 60
+      high_percent: 80
+      turbo_percent: 100
+    vlouver_state:
+      name: "Vertical Louver State"
+    supported_modes:
+      - HEAT_COOL
+      - COOL
+      - HEAT
+      - DRY
+      - FAN_ONLY
+    custom_fan_modes:
+      - MUTE
+      - TURBO
+    supported_presets:
+      - SLEEP
+    custom_presets:
+      - CLEAN
+      - HEALTH
+      - ANTIFUNGUS
+    supported_swing_modes:
+      - VERTICAL
+      - HORIZONTAL
+      - BOTH
+
+switch:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    display:
+      name: "Display"
+    power_limit:
+      name: "Power Limit Enable"
+    health:
+      name: "Health"
+    antifungus:
+      name: "Antifungus"
+    clean:
+      name: "Clean"
+
+select:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    vlouver:
+      name: "Vertical Louvers"
+
+number:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    power_limit:
+      name: "Power Limit"
+      mode: slider
+
+button:
+  - platform: template
+    name: "Test Actions"
+    on_press:
+      - aux_ac.display_on: aux_id
+      - aux_ac.display_off: aux_id
+      - aux_ac.vlouver_swing: aux_id
+      - aux_ac.vlouver_stop: aux_id
+      - aux_ac.vlouver_top: aux_id
+      - aux_ac.vlouver_middle_above: aux_id
+      - aux_ac.vlouver_middle: aux_id
+      - aux_ac.vlouver_middle_below: aux_id
+      - aux_ac.vlouver_bottom: aux_id
+      - aux_ac.vlouver_set:
+          id: aux_id
+          position: !lambda "return 4;"
+      - aux_ac.power_limit_off: aux_id
+      - aux_ac.power_limit_on:
+          id: aux_id
+          limit: !lambda "return 50;"
+      - aux_ac.send_packet:
+          id: aux_id
+          data: [0xBB, 0x00, 0x06, 0x80, 0x00, 0x00, 0x02, 0x00, 0x11, 0x01]

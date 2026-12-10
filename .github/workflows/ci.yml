@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  unit-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,3 +38,21 @@ jobs:
             -Itests/mock_esphome -I. \
             components/aux_ac/aux_ac.cpp tests/test_aux_ac.cpp -o /tmp/test_aux_ac_full
           /tmp/test_aux_ac_full
+
+  esphome-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install ESPHome
+        run: pip install --no-cache-dir esphome
+
+      - name: Validate minimal ESP8266 configuration
+        run: esphome config tests/ci_esp8266_minimal.yaml
+
+      - name: Validate full ESP32-C6 (ESP-IDF) configuration
+        run: esphome config tests/ci_esp32c6_full.yaml
