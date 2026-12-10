@@ -277,7 +277,7 @@ on_...:
   then:
     - aux_ac.display_on: aux_id
 ```
-- **aux_id** (**Requared**, string): ID of `aux_ac` component.
+- **aux_id** (**Required**, string): ID of `aux_ac` component.
 
 ### ``aux_ac.display_off`` ###
 This action turns a HVAC temperature display off when executed.
@@ -287,7 +287,7 @@ on_...:
   then:
     - aux_ac.display_off: aux_id
 ```
-- **aux_id** (**Requared**, string): ID of `aux_ac` component.
+- **aux_id** (**Required**, string): ID of `aux_ac` component.
 
 ### ``aux_ac.vlouver_set`` ###
 This action moves HVAC vertical louvers to the specified position.
@@ -306,7 +306,7 @@ on_...:
   then:
     - aux_ac.vlouver_set:
         id: aux_id
-        position: 3 # moves the louvers to the middle position
+        position: 4 # moves the louvers to the middle position
 ```
 - **aux_id** (**Required**, string): ID of `aux_ac` component.
 - **position** (**Required**, integer): position of the vertical louvers.
@@ -381,7 +381,7 @@ on_...:
 ```
 - **aux_id** (**Required**, string): ID of `aux_ac` component.
 
-### ``aux_ac.aux_ac.power_limit_off`` ###
+### ``aux_ac.power_limit_off`` ###
 This action disables inverter HVAC power limitation.
 
 ```yaml
@@ -407,6 +407,37 @@ on_...:
   
  Due to hardware limitation this value should be in the range from `30%` to `100%`. The default value for `limit` is `30%` (it will be used if `limit` is omitted in configuration).
 
+
+## Optional Native Entities (`switch`, `select`, `number`) ##
+Instead of wiring template switches, selects, or numbers in YAML, you can declare native `aux_ac` entities directly:
+
+```yaml
+switch:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    display:
+      name: "AC Display"
+    power_limit:
+      name: "AC Power Limit"
+    health:
+      name: "AC Health"
+    antifungus:
+      name: "AC Antifungus"
+    clean:
+      name: "AC Clean"
+
+select:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    vlouver:
+      name: "AC Vertical Louver"
+
+number:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    power_limit:
+      name: "AC Power Limit Value"
+```
 
 
 ## Simple example ##

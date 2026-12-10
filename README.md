@@ -296,7 +296,7 @@ on_...:
   then:
     - aux_ac.vlouver_set:
         id: aux_id
-        position: 3 # устанавливаем жалюзи в среднее положение
+        position: 4 # устанавливаем жалюзи в среднее положение
 ```
 - **aux_id** (**Обязательный**, строка): ID компонента `aux_ac`.
 - **position** (**Обязательный**, целое число): состояние вертикальных жалюзи.
@@ -398,6 +398,38 @@ on_...:
 
   В силу ограничений на уровне железа, лимит мощности должен быть в пределах от `30%` до `100%`. Некорректные значения будут приведены к диапазону.   
   В случае, если включение лимита вызывается без указания параметра `limit`, то будет использовано значение по умолчанию `30%`.
+
+
+## Опциональные нативные сущности (`switch`, `select`, `number`) ##
+Вместо создания шаблонных `switch`, `select` и `number` в YAML можно использовать нативные платформы `aux_ac`:
+
+```yaml
+switch:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    display:
+      name: "AC Display"
+    power_limit:
+      name: "AC Power Limit"
+    health:
+      name: "AC Health"
+    antifungus:
+      name: "AC Antifungus"
+    clean:
+      name: "AC Clean"
+
+select:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    vlouver:
+      name: "AC Vertical Louver"
+
+number:
+  - platform: aux_ac
+    aux_ac_id: aux_id
+    power_limit:
+      name: "AC Power Limit Value"
+```
 
 
 ## Простейший пример ##
