@@ -878,6 +878,9 @@ namespace esphome
             // заполняет структуру команды нейтральными значениями
             void _clearCommand(ac_command_t *cmd);
 
+            // объединяет не-UNTOUCHED поля новой команды src поверх ожидающей команды dst
+            static void _mergeCommand(ac_command_t &dst, const ac_command_t &src);
+
             // очистка буфера размером AC_BUFFER_SIZE
             void _clearBuffer(uint8_t *buf);
 

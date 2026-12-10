@@ -289,6 +289,53 @@ namespace esphome
             cmd->power_lim_value = AC_POWLIMVAL_UNTOUCHED;
         }
 
+        void AirCon::_mergeCommand(ac_command_t &dst, const ac_command_t &src)
+        {
+            if (src.temp_target_matter)
+            {
+                dst.temp_target = src.temp_target;
+                dst.temp_target_matter = true;
+            }
+            if (src.power != AC_POWER_UNTOUCHED)
+                dst.power = src.power;
+            if (src.clean != AC_CLEAN_UNTOUCHED)
+                dst.clean = src.clean;
+            if (src.health != AC_HEALTH_UNTOUCHED)
+                dst.health = src.health;
+            if (src.health_status != AC_HEALTH_STATUS_UNTOUCHED)
+                dst.health_status = src.health_status;
+            if (src.mode != AC_MODE_UNTOUCHED)
+                dst.mode = src.mode;
+            if (src.t_unit != AC_TEMPERATURE_UNIT_UNTOUCHED)
+                dst.t_unit = src.t_unit;
+            if (src.sleep != AC_SLEEP_UNTOUCHED)
+                dst.sleep = src.sleep;
+            if (src.louver.louver_h != AC_LOUVERH_UNTOUCHED)
+                dst.louver.louver_h = src.louver.louver_h;
+            if (src.louver.louver_v != AC_LOUVERV_UNTOUCHED)
+                dst.louver.louver_v = src.louver.louver_v;
+            if (src.fanSpeed != AC_FANSPEED_UNTOUCHED)
+                dst.fanSpeed = src.fanSpeed;
+            if (src.fanTurbo != AC_FANTURBO_UNTOUCHED)
+                dst.fanTurbo = src.fanTurbo;
+            if (src.fanMute != AC_FANMUTE_UNTOUCHED)
+                dst.fanMute = src.fanMute;
+            if (src.display != AC_DISPLAY_UNTOUCHED)
+                dst.display = src.display;
+            if (src.mildew != AC_MILDEW_UNTOUCHED)
+                dst.mildew = src.mildew;
+            if (src.timer != AC_TIMER_UNTOUCHED)
+            {
+                dst.timer = src.timer;
+                dst.timer_hours = src.timer_hours;
+                dst.timer_minutes = src.timer_minutes;
+            }
+            if (src.power_lim_state != AC_POWLIMSTAT_UNTOUCHED)
+                dst.power_lim_state = src.power_lim_state;
+            if (src.power_lim_value != AC_POWLIMVAL_UNTOUCHED)
+                dst.power_lim_value = src.power_lim_value;
+        }
+
         void AirCon::_clearBuffer(uint8_t *buf)
         {
             memset(buf, 0, AC_BUFFER_SIZE);
@@ -2454,11 +2501,28 @@ namespace esphome
 
         bool AirCon::commandSequence(const ac_command_t *cmd)
         {
+            if (cmd == nullptr)
+                return false;
+
             // нет смысла в последовательности, если нет коннекта с кондиционером
             if (!get_has_connection())
             {
                 ESP_LOGE(TAG, "commandSequence: no pings from HVAC. It seems like no AC connected.");
                 return false;
+            }
+
+            // если в очереди уже есть ещё не запущенный шаг SET_PARAMS, объединяем изменения в него
+            // это избегает лишних UART-транзакций и повторных писков кондиционера при быстрых кликах в UI
+            for (uint8_t offset = _sequence_count; offset > 0; offset--)
+            {
+                uint8_t idx = (_sequence_head + offset - 1) % AC_SEQUENCE_MAX_LEN;
+                sequence_item_t &item = _sequence[idx];
+                if (item.item_type == AC_SIT_FUNC && item.func == &AirCon::sq_requestDoCommand && !item.started)
+                {
+                    _mergeCommand(item.cmd, *cmd);
+                    ESP_LOGV(TAG, "commandSequence: coalesced into pending SET_PARAMS step %u", idx);
+                    return true;
+                }
             }
 
             // проверяем наличие места под все 6 шагов заранее, чтобы не оставлять частичную последовательность
