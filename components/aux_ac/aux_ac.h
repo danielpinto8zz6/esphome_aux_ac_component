@@ -4,9 +4,9 @@
 /// немного переработанная версия старого компонента
 #pragma once
 
-#include <stdarg.h>
 #include <cinttypes>
 #include <cmath>
+#include <cstdio>
 
 #include "esphome.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
@@ -16,12 +16,8 @@
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
+#include "esphome/core/log.h"
 #include "esphome/core/version.h"
-
-#ifndef USE_ARDUINO
-using String = std::string;
-#define F(string_literal) (string_literal)
-#endif
 
 // весь функционал сохранения пресетов прячу под дефайн
 //  #define PRESETS_SAVING
@@ -61,6 +57,11 @@ namespace esphome
 // Директива HOLMES_WORKS позволяет включить (true) или выключить (false) вывод пакетов в лог
 // Причём отключение вывода пакетов не затронет вывод остальных данных
 #define HOLMES_WORKS true
+
+// Уровень логирования для штатных входящих/исходящих пакетов (по умолчанию VERBOSE, чтобы не засорять DEBUG-лог)
+#ifndef HOLMES_LOG_LEVEL
+#define HOLMES_LOG_LEVEL ESPHOME_LOG_LEVEL_VERBOSE
+#endif
 
 // Директива HOLMES_BYTE_FORMAT задаёт формат вывод каждого байта пакета в лог в формате sprintf.
 // Для вывода в шестнадцатиричном виде с двумя знаками, задайте "%02X".
@@ -1006,7 +1007,7 @@ namespace esphome
                 if ((item_type != AC_SIT_DELAY) && (item_type != AC_SIT_FUNC))
                 {
                     // какой-то неизвестный тип
-                    _debugMsg(F("_addSequenceStep: unknown sequence item type = %u"), ESPHOME_LOG_LEVEL_DEBUG, __LINE__, item_type);
+                    ESP_LOGD(TAG, "_addSequenceStep: unknown sequence item type = %u", item_type);
                     return false;
                 }
 
@@ -1056,7 +1057,7 @@ namespace esphome
                     // если указатель на функцию пустой, то прерываем последовательность
                     if (curr.func == nullptr)
                     {
-                        _debugMsg(F("Sequence [step %u]: function pointer is NULL, sequence broken"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
+                        ESP_LOGW(TAG, "Sequence [step %u]: function pointer is NULL, sequence broken", _sequence_head);
                         _clearSequence();
                         return;
                     }
@@ -1066,7 +1067,7 @@ namespace esphome
                     {
                         curr.started = true;
                         curr.msec = millis();
-                        _debugMsg(F("Sequence [step %u]: step started"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                        ESP_LOGV(TAG, "Sequence [step %u]: step started", _sequence_head);
                     }
 
                     // если таймаут не указан, берем значение по-умолчанию
@@ -1076,7 +1077,7 @@ namespace esphome
                     // если время вышло, то отчитываемся в лог и очищаем последовательность
                     if (millis() - curr.msec >= curr.timeout)
                     {
-                        _debugMsg(F("Sequence  [step %u]: step timed out (it took %u ms instead of %u ms)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head, millis() - curr.msec, curr.timeout);
+                        ESP_LOGW(TAG, "Sequence  [step %u]: step timed out (it took %" PRIu32 " ms instead of %u ms)", _sequence_head, millis() - curr.msec, curr.timeout);
                         _clearSequence();
                         return;
                     }
@@ -1085,7 +1086,7 @@ namespace esphome
                     // она самостоятельно сдвигает голову очереди _advanceSequenceStep()
                     if (!(this->*curr.func)())
                     {
-                        _debugMsg(F("Sequence  [step %u]: error was occur in step function"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head, millis() - curr.msec);
+                        ESP_LOGW(TAG, "Sequence  [step %u]: error occurred in step function (after %" PRIu32 " ms)", _sequence_head, millis() - curr.msec);
                         _clearSequence();
                         return;
                     }
@@ -1102,13 +1103,13 @@ namespace esphome
                     {
                         curr.started = true;
                         curr.msec = millis();
-                        _debugMsg(F("Sequence [step %u]: begin delay (%u ms)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head, curr.timeout);
+                        ESP_LOGV(TAG, "Sequence [step %u]: begin delay (%u ms)", _sequence_head, curr.timeout);
                     }
 
                     // если время вышло, то переходим на следующий шаг
                     if (millis() - curr.msec >= curr.timeout)
                     {
-                        _debugMsg(F("Sequence  [step %u]: delay culminated (plan = %u ms, fact = %u ms)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head, curr.timeout, millis() - curr.msec);
+                        ESP_LOGV(TAG, "Sequence  [step %u]: delay culminated (plan = %u ms, fact = %" PRIu32 " ms)", _sequence_head, curr.timeout, millis() - curr.msec);
                         _advanceSequenceStep();
                     }
                     break;
@@ -1117,7 +1118,7 @@ namespace esphome
                 case AC_SIT_NONE: // шаги закончились
                 default:          // или какой-то мусор в последовательности
                     // надо очистить последовательность и уходить
-                    _debugMsg(F("Sequence [step %u]: sequence complete"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                    ESP_LOGV(TAG, "Sequence [step %u]: sequence complete", _sequence_head);
                     _clearSequence();
                     break;
                 }
@@ -1168,7 +1169,7 @@ namespace esphome
             {
                 if (pckt == nullptr)
                 {
-                    _debugMsg(F("Clear packet error: pointer is NULL!"), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "Clear packet error: pointer is NULL!");
                     return;
                 }
                 pckt->crc = nullptr;
@@ -1237,23 +1238,23 @@ namespace esphome
                 switch (state)
                 {
                 case ACSM_IDLE:
-                    _debugMsg(F("State changed to ACSM_IDLE."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "State changed to ACSM_IDLE.");
                     break;
 
                 case ACSM_RECEIVING_PACKET:
-                    _debugMsg(F("State changed to ACSM_RECEIVING_PACKET."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "State changed to ACSM_RECEIVING_PACKET.");
                     break;
 
                 case ACSM_PARSING_PACKET:
-                    _debugMsg(F("State changed to ACSM_PARSING_PACKET."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "State changed to ACSM_PARSING_PACKET.");
                     break;
 
                 case ACSM_SENDING_PACKET:
-                    _debugMsg(F("State changed to ACSM_SENDING_PACKET."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "State changed to ACSM_SENDING_PACKET.");
                     break;
 
                 default:
-                    _debugMsg(F("State changed to ACSM_IDLE by default. Given state is %02X."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, state);
+                    ESP_LOGV(TAG, "State changed to ACSM_IDLE by default. Given state is %02X.", state);
                     _ac_state = ACSM_IDLE;
                     break;
                 }
@@ -1279,7 +1280,7 @@ namespace esphome
                     // надо эту инфу вывалить в лог
                     if (_inPacket.bytesLoaded > 0)
                     {
-                        _debugMsg(F("Start byte received but there are some unparsed bytes in the buffer:"), ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
+                        ESP_LOGD(TAG, "Start byte received but there are some unparsed bytes in the buffer:");
                         _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
                     }
                     _clearInPacket();
@@ -1302,7 +1303,7 @@ namespace esphome
                         // если буфер уже полон, надо его вывалить в лог и очистить
                         if (_inPacket.bytesLoaded >= AC_BUFFER_SIZE)
                         {
-                            _debugMsg(F("Some unparsed data on the bus:"), ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
+                            ESP_LOGD(TAG, "Some unparsed data on the bus:");
                             _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
                             _clearInPacket();
                         }
@@ -1318,7 +1319,7 @@ namespace esphome
                     // если в буфере пакета данных уже под завязку, то надо сообщить о проблеме и выйти
                     if (_inPacket.bytesLoaded >= AC_BUFFER_SIZE)
                     {
-                        _debugMsg(F("Receiver: packet buffer overflow!"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                        ESP_LOGW(TAG, "Receiver: packet buffer overflow!");
                         _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
                         _clearInPacket();
                         _setStateMachineState(ACSM_IDLE);
@@ -1334,7 +1335,7 @@ namespace esphome
                         // проверяем, что заявленная длина тела помещается в буфер
                         if (_inPacket.header->body_length > AC_MAX_BODY_SIZE)
                         {
-                            _debugMsg(F("Receiver: invalid body_length (%u > %u), dropping packet!"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.header->body_length, AC_MAX_BODY_SIZE);
+                            ESP_LOGW(TAG, "Receiver: invalid body_length (%u > %u), dropping packet!", _inPacket.header->body_length, AC_MAX_BODY_SIZE);
                             _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
                             _clearInPacket();
                             _setStateMachineState(ACSM_IDLE);
@@ -1346,7 +1347,7 @@ namespace esphome
                         if (_inPacket.header->body_length > 0)
                             _inPacket.body = &(_inPacket.data[AC_HEADER_SIZE]);
 
-                        _debugMsg(F("Header loaded: timestamp = %010u, start byte = %02X, packet type = %02X, body size = %02X"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _inPacket.msec, _inPacket.header->start_byte, _inPacket.header->packet_type, _inPacket.header->body_length);
+                        ESP_LOGV(TAG, "Header loaded: timestamp = %010" PRIu32 ", start byte = %02X, packet type = %02X, body size = %02X", _inPacket.msec, _inPacket.header->start_byte, _inPacket.header->packet_type, _inPacket.header->body_length);
                     }
 
                     // если все байты пакета загружены, надо его распарсить
@@ -1355,8 +1356,8 @@ namespace esphome
                     if (_inPacket.bytesLoaded >= AC_HEADER_SIZE &&
                         _inPacket.bytesLoaded == AC_HEADER_SIZE + _inPacket.header->body_length + AC_CRC_SIZE)
                     {
-                        _debugMsg(F("Packet loaded: timestamp = %010u, start byte = %02X, packet type = %02X, body size = %02X, crc = [%02X, %02X]."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _inPacket.msec, _inPacket.header->start_byte, _inPacket.header->packet_type, _inPacket.header->body_length, _inPacket.crc->crc[0], _inPacket.crc->crc[1]);
-                        _debugMsg(F("Loaded %02u bytes for a %u ms."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _inPacket.bytesLoaded, (millis() - _inPacket.msec));
+                        ESP_LOGV(TAG, "Packet loaded: timestamp = %010" PRIu32 ", start byte = %02X, packet type = %02X, body size = %02X, crc = [%02X, %02X].", _inPacket.msec, _inPacket.header->start_byte, _inPacket.header->packet_type, _inPacket.header->body_length, _inPacket.crc->crc[0], _inPacket.crc->crc[1]);
+                        ESP_LOGV(TAG, "Loaded %02u bytes for a %" PRIu32 " ms.", _inPacket.bytesLoaded, (millis() - _inPacket.msec));
                         _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
                         _setStateMachineState(ACSM_PARSING_PACKET);
                         return;
@@ -1366,7 +1367,7 @@ namespace esphome
                 // если пакет не загружен, а время вышло, то надо вернуться в IDLE
                 if (millis() - _inPacket.msec >= this->_packet_timeout)
                 {
-                    _debugMsg(F("Receiver: packet timed out!"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "Receiver: packet timed out!");
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
                     _clearInPacket();
                     _setStateMachineState(ACSM_IDLE);
@@ -1379,7 +1380,7 @@ namespace esphome
             {
                 if (!_checkCRC(&_inPacket))
                 {
-                    _debugMsg(F("Parser: packet CRC fail!"), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "Parser: packet CRC fail!");
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_ERROR, __LINE__);
                     _clearInPacket();
                     _setStateMachineState(ACSM_IDLE);
@@ -1391,7 +1392,7 @@ namespace esphome
                 float stateFloat = 0.0;        // переменная для временного сохранения текущих параметров сплита для проверки их изменения
 
                 // вначале выводим полученный пакет в лог, чтобы он шел до информации об ответах и т.п.
-                _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
+                _debugPrintPacket(&_inPacket, HOLMES_LOG_LEVEL, __LINE__);
 
                 // разбираем тип пакета
                 switch (_inPacket.header->packet_type)
@@ -1402,14 +1403,14 @@ namespace esphome
                     if (_inPacket.header->body_length != 0)
                     { // у входящего ping-пакета тело должно отсутствовать
                         // если тело есть, то жалуемся в лог
-                        _debugMsg(F("Parser: ping packet should not to have body. Received one has body length %02X."), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.header->body_length);
+                        ESP_LOGW(TAG, "Parser: ping packet should not to have body. Received one has body length %02X.", _inPacket.header->body_length);
                         // очищаем пакет
                         _clearInPacket();
                         _setStateMachineState(ACSM_IDLE);
                         break;
                     }
 
-                    _debugMsg(F("Parser: ping packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "Parser: ping packet received");
                     // поднимаем флаг, что есть коннект с кондиционером
                     _has_connection = true;
                     _last_ping_ms = millis();
@@ -1433,7 +1434,7 @@ namespace esphome
                     _setCRC16(&_pingReplyPacket);
                     _pingReplyPacket.bytesLoaded = AC_HEADER_SIZE + _pingReplyPacket.header->body_length + 2;
 
-                    _debugMsg(F("Parser: generated ping answer. Waiting for sending."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "Parser: generated ping answer. Waiting for sending.");
 
                     // до отправки пинг-ответа проверяем, не выполнялась ли стартовая последовательность команд
                     // по задумке она выполняется после подключения к кондиционеру после ответа на первый пинг
@@ -1451,7 +1452,7 @@ namespace esphome
                 case AC_PTYPE_CMD:
                 { // команда сплиту; модуль отправляет такие команды, когда что-то хочет от сплита
                     //  сплит такие команды отправлять не должен, поэтому жалуемся в лог
-                    _debugMsg(F("Parser: packet type=0x06 received from HVAC. This isn't expected."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "Parser: packet type=0x06 received from HVAC. This isn't expected.");
                     // очищаем пакет
                     _clearInPacket();
                     _setStateMachineState(ACSM_IDLE);
@@ -1460,12 +1461,12 @@ namespace esphome
 
                 case AC_PTYPE_INFO:
                 { // информационный пакет
-                    _debugMsg(F("Parser: status packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "Parser: status packet received");
                     // смотрим тип поступившего пакета по второму байту тела
                     // но вначале проверяем, что такое тело вообще есть
                     if ((_inPacket.body == nullptr) || (_inPacket.bytesLoaded < AC_HEADER_SIZE + 4) || (_inPacket.header->body_length < 2))
                     {
-                        _debugMsg(F("Parser: packet type=0x07 without body. Error!"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                        ESP_LOGW(TAG, "Parser: packet type=0x07 without body. Error!");
                         _clearInPacket();
                         _setStateMachineState(ACSM_IDLE);
                         break;
@@ -1475,10 +1476,10 @@ namespace esphome
                     {
                     case AC_CMD_STATUS_SMALL:
                     { // маленький пакет статуса кондиционера
-                        _debugMsg(F("Parser: status packet type = small"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                        ESP_LOGV(TAG, "Parser: status packet type = small");
                         if (_inPacket.header->body_length < sizeof(packet_small_info_body_t))
                         {
-                            _debugMsg(F("Parser: small status body too short (%u < %u)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.header->body_length, (unsigned int)sizeof(packet_small_info_body_t));
+                            ESP_LOGW(TAG, "Parser: small status body too short (%u < %u)", _inPacket.header->body_length, (unsigned int)sizeof(packet_small_info_body_t));
                             break;
                         }
                         stateChangedFlag = false;
@@ -1575,10 +1576,10 @@ namespace esphome
                     case AC_CMD_STATUS_PERIODIC:
                     { // раз в 10 минут рассылается сплитом, структура аналогична большому пакету статуса
                         // TODO: вроде как AC_CMD_STATUS_PERIODIC могут быть и с другими кодами; пока что другие будут игнорироваться; если это будет критично, надо будет поправить
-                        _debugMsg(F("Parser: status packet type = big or periodic"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                        ESP_LOGV(TAG, "Parser: status packet type = big or periodic");
                         if (_inPacket.header->body_length < sizeof(packet_big_info_body_t))
                         {
-                            _debugMsg(F("Parser: big status body too short (%u < %u)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.header->body_length, (unsigned int)sizeof(packet_big_info_body_t));
+                            ESP_LOGW(TAG, "Parser: big status body too short (%u < %u)", _inPacket.header->body_length, (unsigned int)sizeof(packet_big_info_body_t));
                             break;
                         }
                         stateChangedFlag = false;
@@ -1658,7 +1659,7 @@ namespace esphome
                     }
 
                     default:
-                        _debugMsg(F("Parser: status packet type = unknown (%02X)"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _inPacket.body[1]);
+                        ESP_LOGW(TAG, "Parser: status packet type = unknown (%02X)", _inPacket.body[1]);
                         break;
                     }
                     _setStateMachineState(ACSM_IDLE);
@@ -1700,17 +1701,17 @@ namespace esphome
                 // если нет исходящего пакета, то выходим
                 if (pktToSend == nullptr)
                 {
-                    _debugMsg(F("Sender: no packet to send."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                    ESP_LOGV(TAG, "Sender: no packet to send.");
                     _setStateMachineState(ACSM_IDLE);
                     return;
                 }
 
-                _debugMsg(F("Sender: sending packet."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "Sender: sending packet.");
 
                 _ac_serial->write_array(pktToSend->data, pktToSend->bytesLoaded);
 
-                _debugPrintPacket(pktToSend, ESPHOME_LOG_LEVEL_DEBUG, __LINE__);
-                _debugMsg(F("Sender: %u bytes sent (%u ms)."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, pktToSend->bytesLoaded, millis() - pktToSend->msec);
+                _debugPrintPacket(pktToSend, HOLMES_LOG_LEVEL, __LINE__);
+                ESP_LOGV(TAG, "Sender: %u bytes sent (%" PRIu32 " ms).", pktToSend->bytesLoaded, millis() - pktToSend->msec);
                 if (isPingReply)
                     _clearPingReplyPacket();
                 else
@@ -1719,29 +1720,7 @@ namespace esphome
                 _setStateMachineState(ACSM_IDLE);
             };
 
-            /** вывод отладочной информации в лог
-             *
-             * dbgLevel - уровень сообщения, определен в ESPHome. За счет его использования можно из ESPHome управлять полнотой сведений в логе.
-             * msg - сообщение, выводимое в лог
-             * line - строка, на которой произошел вызов (удобно при отладке)
-             */
-            void _debugMsg(const String &msg, uint8_t dbgLevel = ESPHOME_LOG_LEVEL_DEBUG, unsigned int line = 0, ...)
-            {
-                if (dbgLevel < ESPHOME_LOG_LEVEL_NONE)
-                    dbgLevel = ESPHOME_LOG_LEVEL_NONE;
-                if (dbgLevel > ESPHOME_LOG_LEVEL_VERY_VERBOSE)
-                    dbgLevel = ESPHOME_LOG_LEVEL_VERY_VERBOSE;
-
-                if (line == 0)
-                    line = __LINE__; // если строка не передана, берем текущую строку
-
-                va_list vl;
-                va_start(vl, line);
-                esp_log_vprintf_(dbgLevel, TAG, line, msg.c_str(), vl);
-                va_end(vl);
-            }
-
-            /** выводим данные пакета в лог для отладки
+            /** выводим данные пакета в лог для отладки без выделений памяти в куче
              *
              * dbgLevel - уровень сообщения, определен в ESPHome. За счет его использования можно из ESPHome управлять полнотой сведений в логе.
              * packet - указатель на пакет для вывода;
@@ -1750,69 +1729,75 @@ namespace esphome
              *          Для нормального пакета данные выводятся с форматированием.
              * line - строка, на которой произошел вызов (удобно при отладке)
              **/
-            void _debugPrintPacket(packet_t *packet, uint8_t dbgLevel = ESPHOME_LOG_LEVEL_DEBUG, unsigned int line = __LINE__)
+            void _debugPrintPacket(const packet_t *packet, uint8_t dbgLevel = ESPHOME_LOG_LEVEL_DEBUG, unsigned int line = __LINE__)
             {
+                if (packet == nullptr || dbgLevel > ESPHOME_LOG_LEVEL)
+                    return;
+
                 // определяем, полноценный ли пакет нам передан
-                bool notAPacket = false;
-                // указатель заголовка всегда установден на начало буфера
-                notAPacket = notAPacket || (packet->crc == nullptr);
-                notAPacket = notAPacket || (packet->data[0] != AC_PACKET_START_BYTE);
+                bool notAPacket = (packet->crc == nullptr) || (packet->data[0] != AC_PACKET_START_BYTE);
 
                 // если пакет по длине меньше, чем указано в фильтре, то не выводим.
                 // если вывод пакетов отключен с помощью директивы HOLMES_WORKS, то тоже не выводим.
                 // "не пакеты" выводим всегда, так как от них зависит отладка багов
+#if HOLMES_FILTER_LEN > 0
                 if ((!notAPacket) && (packet->header->body_length < HOLMES_FILTER_LEN))
                     return;
+#endif
                 if ((!notAPacket) && (!HOLMES_WORKS))
                     return;
 
-                String st = "";
-                char textBuf[11];
-
-                // заполняем время получения пакета
-                memset(textBuf, 0, 11);
-                sprintf(textBuf, "%010" PRIu32, packet->msec);
-                st = st + textBuf + ": ";
-
-                // формируем преамбулы
+                const char *dir = "[--] ";
                 if (packet == &_inPacket)
-                {
-                    st += "[<=] "; // преамбула входящего пакета
-                }
+                    dir = "[<=] ";
                 else if (packet == &_outPacket || packet == &_pingReplyPacket)
-                {
-                    st += "[=>] "; // преамбула исходящего пакета
-                }
-                else
-                {
-                    st += "[--] "; // преамбула для "непакета"
-                }
+                    dir = "[=>] ";
 
-                // формируем данные
-                for (int i = 0; i < packet->bytesLoaded; i++)
+                char buf[224];
+                size_t pos = 0;
+                int written = snprintf(buf, sizeof(buf), "%010" PRIu32 ": %s", packet->msec, dir);
+                if (written > 0)
+                    pos = static_cast<size_t>(written) < sizeof(buf) ? static_cast<size_t>(written) : sizeof(buf) - 1;
+
+                uint8_t count = packet->bytesLoaded <= AC_BUFFER_SIZE ? packet->bytesLoaded : AC_BUFFER_SIZE;
+                for (uint8_t i = 0; i < count && pos + 1 < sizeof(buf); i++)
                 {
-                    // для заголовков нормальных пакетов надо отработать скобки (если они есть)
                     if ((!notAPacket) && (i == 0))
-                        st += HOLMES_HEADER_BRACKET_OPEN;
-                    // для CRC нормальных пакетов надо отработать скобки (если они есть)
+                    {
+                        written = snprintf(buf + pos, sizeof(buf) - pos, "%s", HOLMES_HEADER_BRACKET_OPEN);
+                        if (written > 0)
+                            pos += static_cast<size_t>(written) < sizeof(buf) - pos ? static_cast<size_t>(written) : sizeof(buf) - pos - 1;
+                    }
                     if ((!notAPacket) && (i == packet->header->body_length + AC_HEADER_SIZE))
-                        st += HOLMES_CRC_BRACKET_OPEN;
+                    {
+                        written = snprintf(buf + pos, sizeof(buf) - pos, "%s", HOLMES_CRC_BRACKET_OPEN);
+                        if (written > 0)
+                            pos += static_cast<size_t>(written) < sizeof(buf) - pos ? static_cast<size_t>(written) : sizeof(buf) - pos - 1;
+                    }
 
-                    memset(textBuf, 0, 11);
-                    sprintf(textBuf, HOLMES_BYTE_FORMAT, packet->data[i]);
-                    st += textBuf;
+                    written = snprintf(buf + pos, sizeof(buf) - pos, HOLMES_BYTE_FORMAT, packet->data[i]);
+                    if (written > 0)
+                        pos += static_cast<size_t>(written) < sizeof(buf) - pos ? static_cast<size_t>(written) : sizeof(buf) - pos - 1;
 
-                    // для заголовков нормальных пакетов надо отработать скобки (если они есть)
                     if ((!notAPacket) && (i == AC_HEADER_SIZE - 1))
-                        st += HOLMES_HEADER_BRACKET_CLOSE;
-                    // для CRC нормальных пакетов надо отработать скобки (если они есть)
-                    if ((!notAPacket) && (i == packet->header->body_length + AC_HEADER_SIZE + 2 - 1))
-                        st += HOLMES_CRC_BRACKET_CLOSE;
+                    {
+                        written = snprintf(buf + pos, sizeof(buf) - pos, "%s", HOLMES_HEADER_BRACKET_CLOSE);
+                        if (written > 0)
+                            pos += static_cast<size_t>(written) < sizeof(buf) - pos ? static_cast<size_t>(written) : sizeof(buf) - pos - 1;
+                    }
+                    if ((!notAPacket) && (i == packet->header->body_length + AC_HEADER_SIZE + AC_CRC_SIZE - 1))
+                    {
+                        written = snprintf(buf + pos, sizeof(buf) - pos, "%s", HOLMES_CRC_BRACKET_CLOSE);
+                        if (written > 0)
+                            pos += static_cast<size_t>(written) < sizeof(buf) - pos ? static_cast<size_t>(written) : sizeof(buf) - pos - 1;
+                    }
 
-                    st += HOLMES_DELIMITER;
+                    written = snprintf(buf + pos, sizeof(buf) - pos, "%s", HOLMES_DELIMITER);
+                    if (written > 0)
+                        pos += static_cast<size_t>(written) < sizeof(buf) - pos ? static_cast<size_t>(written) : sizeof(buf) - pos - 1;
                 }
 
-                _debugMsg(st, dbgLevel, line);
+                esp_log_printf_(dbgLevel, TAG, line, "%s", buf);
             }
 
             /** расчет CRC16 для блока данных data длиной len
@@ -1856,7 +1841,7 @@ namespace esphome
 
                 if (pack->header->body_length > AC_MAX_BODY_SIZE)
                 {
-                    _debugMsg(F("CRC set: invalid body_length (%u > %u)."), ESPHOME_LOG_LEVEL_ERROR, __LINE__, pack->header->body_length, AC_MAX_BODY_SIZE);
+                    ESP_LOGE(TAG, "CRC set: invalid body_length (%u > %u).", pack->header->body_length, AC_MAX_BODY_SIZE);
                     return;
                 }
 
@@ -1881,7 +1866,7 @@ namespace esphome
                     pack->header->body_length > AC_MAX_BODY_SIZE ||
                     pack->bytesLoaded != AC_HEADER_SIZE + pack->header->body_length + AC_CRC_SIZE)
                 {
-                    _debugMsg(F("CRC check: incoming packet size error."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "CRC check: incoming packet size error.");
                     return false;
                 }
                 // если забыли указатель на crc установить, то устанавливаем
@@ -2110,7 +2095,7 @@ namespace esphome
                 _fillStatusSmall(&_outPacket);
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: small status request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                ESP_LOGV(TAG, "Sequence [step %u]: small status request generated:", _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
                 // переходим к следующему шагу
@@ -2156,16 +2141,16 @@ namespace esphome
                     _copyPacket(&_last_raw_data.last_small_info_packet, &_inPacket);
 
                     // отчитываемся в лог и переходим к следующему шагу
-                    _debugMsg(F("Sequence [step %u]: correct small status packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                    ESP_LOGV(TAG, "Sequence [step %u]: correct small status packet received", _sequence_head);
                     _advanceSequenceStep();
                 }
                 else
                 {
                     // если пакет не подходящий, то отчитываемся в лог...
-                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
-                    _debugMsg(F("Incoming packet:"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "Sequence [step %u]: irrelevant incoming packet", _sequence_head);
+                    ESP_LOGW(TAG, "Incoming packet:");
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
-                    _debugMsg(F("Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X"), ESPHOME_LOG_LEVEL_WARN, __LINE__, AC_PTYPE_INFO, AC_CMD_STATUS_SMALL);
+                    ESP_LOGW(TAG, "Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X", AC_PTYPE_INFO, AC_CMD_STATUS_SMALL);
                     // ...и прерываем последовательность, так как вернем false
                 }
                 return relevant;
@@ -2181,7 +2166,7 @@ namespace esphome
                 _fillStatusBig(&_outPacket);
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: big status request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                ESP_LOGV(TAG, "Sequence [step %u]: big status request generated:", _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
                 // переходим к следующему шагу
@@ -2215,16 +2200,16 @@ namespace esphome
                     _copyPacket(&_last_raw_data.last_big_info_packet, &_inPacket);
 
                     // отчитываемся в лог и переходим к следующему шагу
-                    _debugMsg(F("Sequence [step %u]: correct big status packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                    ESP_LOGV(TAG, "Sequence [step %u]: correct big status packet received", _sequence_head);
                     _advanceSequenceStep();
                 }
                 else
                 {
                     // если пакет не подходящий, то отчитываемся в лог...
-                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
-                    _debugMsg(F("Incoming packet:"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "Sequence [step %u]: irrelevant incoming packet", _sequence_head);
+                    ESP_LOGW(TAG, "Incoming packet:");
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
-                    _debugMsg(F("Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X"), ESPHOME_LOG_LEVEL_WARN, __LINE__, AC_PTYPE_INFO, AC_CMD_STATUS_BIG);
+                    ESP_LOGW(TAG, "Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X", AC_PTYPE_INFO, AC_CMD_STATUS_BIG);
                     // ...и прерываем последовательность
                 }
                 return relevant;
@@ -2241,7 +2226,7 @@ namespace esphome
                 _copyPacket(&_last_sent_cmd_packet, &_outPacket);
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: doCommand request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                ESP_LOGV(TAG, "Sequence [step %u]: doCommand request generated:", _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
                 // переходим к следующему шагу
@@ -2274,16 +2259,16 @@ namespace esphome
                 // если пакет подходит, значит можно переходить к следующему шагу
                 if (relevant)
                 {
-                    _debugMsg(F("Sequence [step %u]: correct doCommand packet received"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                    ESP_LOGV(TAG, "Sequence [step %u]: correct doCommand packet received", _sequence_head);
                     _advanceSequenceStep();
                 }
                 else
                 {
                     // если пакет не подходящий, то отчитываемся в лог...
-                    _debugMsg(F("Sequence [step %u]: irrelevant incoming packet"), ESPHOME_LOG_LEVEL_WARN, __LINE__, _sequence_head);
-                    _debugMsg(F("Incoming packet:"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "Sequence [step %u]: irrelevant incoming packet", _sequence_head);
+                    ESP_LOGW(TAG, "Incoming packet:");
                     _debugPrintPacket(&_inPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
-                    _debugMsg(F("Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X"), ESPHOME_LOG_LEVEL_WARN, __LINE__, AC_PTYPE_INFO, AC_CMD_STATUS_BIG);
+                    ESP_LOGW(TAG, "Sequence packet needed: PACKET_TYPE = %02X, CMD = %02X", AC_PTYPE_INFO, AC_CMD_SET_PARAMS);
                     // ...и прерываем последовательность
                 }
                 return relevant;
@@ -2299,7 +2284,7 @@ namespace esphome
                 _copyPacket(&_outPacket, &_outTestPacket);
 
                 // Отчитываемся в лог
-                _debugMsg(F("Sequence [step %u]: Test Packet request generated:"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _sequence_head);
+                ESP_LOGV(TAG, "Sequence [step %u]: Test Packet request generated:", _sequence_head);
                 _debugPrintPacket(&_outPacket, ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
 
                 // переходим к следующему шагу
@@ -2336,7 +2321,7 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("displaySequence: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "displaySequence: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
                 if (dsp == AC_DISPLAY_UNTOUCHED)
@@ -2350,7 +2335,7 @@ namespace esphome
                 if (!commandSequence(&cmd))
                     return false;
 
-                _debugMsg(F("displaySequence: loaded (display = %02X)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, dsp);
+                ESP_LOGV(TAG, "displaySequence: loaded (display = %02X)", dsp);
                 return true;
             }
 
@@ -2394,11 +2379,11 @@ namespace esphome
                     if (cmd->power == global_presets[num_preset].power && cmd->mode == global_presets[num_preset].mode)
                     {                                                                     // контроль инициализации
                         memcpy(cmd, &(global_presets[num_preset]), AC_COMMAND_BASE_SIZE); // просто копируем из массива
-                        _debugMsg(F("Preset %02d read from RAM massive."), ESPHOME_LOG_LEVEL_WARN, __LINE__, num_preset);
+                        ESP_LOGW(TAG, "Preset %02d read from RAM massive.", num_preset);
                     }
                     else
                     {
-                        _debugMsg(F("Preset %02d not initialized, use current settings."), ESPHOME_LOG_LEVEL_WARN, __LINE__, num_preset);
+                        ESP_LOGW(TAG, "Preset %02d not initialized, use current settings.", num_preset);
                     }
                 }
             }
@@ -2411,20 +2396,20 @@ namespace esphome
                 {                                                                     // содержимое пресетов разное
                     memcpy(&(global_presets[num_preset]), cmd, AC_COMMAND_BASE_SIZE); // копируем пресет в массив
 
-                    _debugMsg(F("Save preset %02d to NVRAM."), ESPHOME_LOG_LEVEL_WARN, __LINE__, num_preset);
+                    ESP_LOGW(TAG, "Save preset %02d to NVRAM.", num_preset);
                     if (storage.save(global_presets))
                     {
                         if (!global_preferences->sync()) // сохраняем все пресеты
-                            _debugMsg(F("Sync NVRAM error ! (load result: %02d)"), ESPHOME_LOG_LEVEL_ERROR, __LINE__, load_presets_result);
+                            ESP_LOGE(TAG, "Sync NVRAM error ! (load result: %02d)", load_presets_result);
                     }
                     else
                     {
-                        _debugMsg(F("Save presets to flash ERROR ! (load result: %02d)"), ESPHOME_LOG_LEVEL_ERROR, __LINE__, load_presets_result);
+                        ESP_LOGE(TAG, "Save presets to flash ERROR ! (load result: %02d)", load_presets_result);
                     }
                 }
                 else
                 {
-                    _debugMsg(F("Preset %02d has not been changed, Saving canceled."), ESPHOME_LOG_LEVEL_WARN, __LINE__, num_preset);
+                    ESP_LOGW(TAG, "Preset %02d has not been changed, Saving canceled.", num_preset);
                 }
             }
 #endif
@@ -2630,7 +2615,7 @@ namespace esphome
             // вызывается для публикации нового состояния кондиционера
             void stateChanged()
             {
-                _debugMsg(F("State changed, let's publish it."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "State changed, let's publish it.");
 
                 // экшины кондиционера (информация для пользователя, что кондиционер сейчас делает)
                 // рассчитываем только после получения большого пакета (когда известны температуры и скорость вентилятора)
@@ -2752,7 +2737,7 @@ namespace esphome
                     }
                 }
 
-                _debugMsg(F("Action mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->action);
+                ESP_LOGV(TAG, "Action mode: %i", this->action);
 
                 /*************************** POWER & MODE ***************************/
                 if (_has_small_status)
@@ -2783,7 +2768,7 @@ namespace esphome
                             break;
 
                         default:
-                            _debugMsg(F("Warning: unknown air conditioner mode."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                            ESP_LOGW(TAG, "Warning: unknown air conditioner mode.");
                             break;
                         }
                     }
@@ -2792,7 +2777,7 @@ namespace esphome
                         this->mode = climate::CLIMATE_MODE_OFF;
                     }
 
-                    _debugMsg(F("Climate mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->mode);
+                    ESP_LOGV(TAG, "Climate mode: %i", this->mode);
 
                     /*************************** FAN SPEED ***************************/
                     this->fan_mode = climate::CLIMATE_FAN_OFF;
@@ -2815,11 +2800,11 @@ namespace esphome
                         break;
 
                     default:
-                        _debugMsg(F("Warning: unknown fan speed."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                        ESP_LOGW(TAG, "Warning: unknown fan speed.");
                         break;
                     }
 
-                    _debugMsg(F("Climate fan mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->fan_mode);
+                    ESP_LOGV(TAG, "Climate fan mode: %i", this->fan_mode.has_value() ? static_cast<int>(*this->fan_mode) : -1);
 
                     /*************************** TURBO / MUTE FAN MODE ***************************/
                     if (_current_ac_state.fanTurbo == AC_FANTURBO_ON)
@@ -2835,7 +2820,7 @@ namespace esphome
                         this->clear_custom_fan_mode_();
                     }
 
-                    _debugMsg(F("Climate fan TURBO mode: %i, MUTE mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, _current_ac_state.fanTurbo, _current_ac_state.fanMute);
+                    ESP_LOGV(TAG, "Climate fan TURBO mode: %i, MUTE mode: %i", _current_ac_state.fanTurbo, _current_ac_state.fanMute);
 
                     //========================  ОТОБРАЖЕНИЕ ПРЕСЕТОВ ================================
                     // Явный приоритет: активные рабочие пресеты (SLEEP, HEALTH, CLEAN) не затираются флагом ANTIFUNGUS (mildew),
@@ -2895,17 +2880,17 @@ namespace esphome
                         }
                     }
 
-                    _debugMsg(F("Climate swing mode: %i"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->swing_mode);
+                    ESP_LOGV(TAG, "Climate swing mode: %i", this->swing_mode);
 
                     /*************************** TARGET TEMPERATURE ***************************/
                     this->target_temperature = _current_ac_state.temp_target;
-                    _debugMsg(F("Target temperature: %f"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->target_temperature);
+                    ESP_LOGV(TAG, "Target temperature: %f", this->target_temperature);
                 }
 
                 if (_has_big_status)
                 {
                     this->current_temperature = _current_ac_state.temp_ambient;
-                    _debugMsg(F("Room temperature: %f"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, this->current_temperature);
+                    ESP_LOGV(TAG, "Room temperature: %f", this->current_temperature);
                 }
 
                 /*********************************************************************/
@@ -2972,7 +2957,7 @@ namespace esphome
             }
 
             // вывод в дебаг текущей конфигурации компонента
-            void dump_config()
+            void dump_config() override
             {
                 ESP_LOGCONFIG(TAG, "AUX HVAC:");
                 ESP_LOGCONFIG(TAG, "  [x] Firmware version: %s", Constants::AC_FIRMWARE_VERSION);
@@ -2995,6 +2980,8 @@ namespace esphome
                 LOG_SENSOR("  ", "Inbound Temperature", this->sensor_inbound_temperature_);
                 LOG_SENSOR("  ", "Outbound Temperature", this->sensor_outbound_temperature_);
                 LOG_SENSOR("  ", "Compressor Temperature", this->sensor_compressor_temperature_);
+                LOG_SENSOR("  ", "Actual Fan Speed", this->sensor_actual_fan_speed_);
+                LOG_SENSOR("  ", "Vertical Louver State", this->sensor_vlouver_state_);
                 LOG_BINARY_SENSOR("  ", "Defrost Status", this->sensor_defrost_);
                 LOG_BINARY_SENSOR("  ", "Display", this->sensor_display_);
                 LOG_TEXT_SENSOR("  ", "Preset Reporter", this->sensor_preset_reporter_);
@@ -3207,7 +3194,7 @@ namespace esphome
                         }
                         else
                         {
-                            _debugMsg(F("SLEEP preset is suitable in COOL, HEAT, DRY, and AUTO modes only."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                            ESP_LOGW(TAG, "SLEEP preset is suitable in COOL, HEAT, DRY, and AUTO modes only.");
                         }
                         break;
 
@@ -3221,11 +3208,11 @@ namespace esphome
                         cmd.clean = AC_CLEAN_OFF;
                         opt_preset = preset;
 
-                        _debugMsg(F("Clear all builtin presets."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                        ESP_LOGV(TAG, "Clear all builtin presets.");
                         break;
                     default:
                         // никакие другие встроенные пресеты не поддерживаются
-                        _debugMsg(F("Preset %02X is unsupported."), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, preset);
+                        ESP_LOGV(TAG, "Preset %02X is unsupported.", preset);
                         break;
                     }
                 }
@@ -3244,7 +3231,7 @@ namespace esphome
                         }
                         else
                         {
-                            _debugMsg(F("CLEAN preset is suitable in POWER_OFF mode only."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                            ESP_LOGW(TAG, "CLEAN preset is suitable in POWER_OFF mode only.");
                         }
                     }
                     else if (custom_preset == Constants::HEALTH)
@@ -3271,7 +3258,7 @@ namespace esphome
                         }
                         else
                         {
-                            _debugMsg(F("HEALTH preset is suitable in POWER_ON mode only."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                            ESP_LOGW(TAG, "HEALTH preset is suitable in POWER_ON mode only.");
                         }
                     }
                     else if (custom_preset == Constants::ANTIFUNGUS)
@@ -3403,31 +3390,31 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("getStatusSmall: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "getStatusSmall: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
                 // есть ли место на запрос в последовательности команд?
                 if (_getFreeSequenceSpace() < 2)
                 {
-                    _debugMsg(F("getStatusSmall: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusSmall: not enough space in command sequence. Sequence steps doesn't loaded.");
                     return false;
                 }
 
                 /*************************************** getSmallInfo request ***********************************************/
                 if (!_addSequenceFuncStep(&AirCon::sq_requestSmallStatus))
                 {
-                    _debugMsg(F("getStatusSmall: getSmallInfo request sequence step fail."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusSmall: getSmallInfo request sequence step fail.");
                     return false;
                 }
                 /*************************************** getSmallInfo control ***********************************************/
                 if (!_addSequenceFuncStep(&AirCon::sq_controlSmallStatus))
                 {
-                    _debugMsg(F("getStatusSmall: getSmallInfo control sequence step fail."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusSmall: getSmallInfo control sequence step fail.");
                     return false;
                 }
                 /**************************************************************************************/
 
-                _debugMsg(F("getStatusSmall: loaded to sequence"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "getStatusSmall: loaded to sequence");
                 return true;
             }
 
@@ -3437,31 +3424,31 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("getStatusBig: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "getStatusBig: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
                 // есть ли место на запрос в последовательности команд?
                 if (_getFreeSequenceSpace() < 2)
                 {
-                    _debugMsg(F("getStatusBig: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusBig: not enough space in command sequence. Sequence steps doesn't loaded.");
                     return false;
                 }
 
                 /*************************************** getBigInfo request ***********************************************/
                 if (!_addSequenceFuncStep(&AirCon::sq_requestBigStatus))
                 {
-                    _debugMsg(F("getStatusBig: getBigInfo request sequence step fail."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusBig: getBigInfo request sequence step fail.");
                     return false;
                 }
                 /*************************************** getBigInfo control ***********************************************/
                 if (!_addSequenceFuncStep(&AirCon::sq_controlBigStatus))
                 {
-                    _debugMsg(F("getStatusBig: getBigInfo control sequence step fail."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusBig: getBigInfo control sequence step fail.");
                     return false;
                 }
                 /**************************************************************************************/
 
-                _debugMsg(F("getStatusBig: loaded to sequence"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "getStatusBig: loaded to sequence");
                 return true;
             }
 
@@ -3471,30 +3458,30 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("getStatusBigAndSmall: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "getStatusBigAndSmall: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
 
                 // проверяем наличие места под все 4 шага заранее, чтобы не оставлять частичную последовательность
                 if (_getFreeSequenceSpace() < 4)
                 {
-                    _debugMsg(F("getStatusBigAndSmall: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusBigAndSmall: not enough space in command sequence. Sequence steps doesn't loaded.");
                     return false;
                 }
 
                 if (!getStatusSmall())
                 {
-                    _debugMsg(F("getStatusBigAndSmall: error with small status sequence."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusBigAndSmall: error with small status sequence.");
                     return false;
                 }
 
                 if (!getStatusBig())
                 {
-                    _debugMsg(F("getStatusBigAndSmall: error with big status sequence."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "getStatusBigAndSmall: error with big status sequence.");
                     return false;
                 }
 
-                _debugMsg(F("getStatusBigAndSmall: loaded to sequence"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "getStatusBigAndSmall: loaded to sequence");
                 return true;
             }
 
@@ -3510,18 +3497,18 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("startupSequence: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "startupSequence: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
 
                 // по сути на старте надо получить от кондиционера два статуса
                 if (!getStatusBigAndSmall())
                 {
-                    _debugMsg(F("startupSequence: error with big&small status sequence."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "startupSequence: error with big&small status sequence.");
                     return false;
                 };
 
-                _debugMsg(F("startupSequence: loaded to sequence"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "startupSequence: loaded to sequence");
                 return true;
             }
 
@@ -3535,34 +3522,34 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("commandSequence: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "commandSequence: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
 
                 // проверяем наличие места под все 6 шагов заранее, чтобы не оставлять частичную последовательность
                 if (_getFreeSequenceSpace() < 6)
                 {
-                    _debugMsg(F("commandSequence: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "commandSequence: not enough space in command sequence. Sequence steps doesn't loaded.");
                     return false;
                 }
 
                 // добавление начального запроса маленького статусного пакета в последовательность команд
                 if (!getStatusSmall())
                 {
-                    _debugMsg(F("commandSequence: error with first small status sequence."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "commandSequence: error with first small status sequence.");
                     return false;
                 }
 
                 /*************************************** set params request ***********************************************/
                 if (!_addSequenceFuncStep(&AirCon::sq_requestDoCommand, cmd))
                 {
-                    _debugMsg(F("commandSequence: request sequence step fail."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "commandSequence: request sequence step fail.");
                     return false;
                 }
                 /*************************************** set params control ***********************************************/
                 if (!_addSequenceFuncStep(&AirCon::sq_controlDoCommand))
                 {
-                    _debugMsg(F("commandSequence: control sequence step fail."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "commandSequence: control sequence step fail.");
                     return false;
                 }
                 /**************************************************************************************/
@@ -3570,11 +3557,11 @@ namespace esphome
                 // добавление финального запроса маленького статусного пакета в последовательность команд
                 if (!getStatusSmall())
                 {
-                    _debugMsg(F("commandSequence: error with last small status sequence."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "commandSequence: error with last small status sequence.");
                     return false;
                 }
 
-                _debugMsg(F("commandSequence: loaded to sequence"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "commandSequence: loaded to sequence");
                 return true;
             }
 
@@ -3584,7 +3571,7 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("powerSequence: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "powerSequence: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
                 if (pwr == AC_POWER_UNTOUCHED)
@@ -3598,7 +3585,7 @@ namespace esphome
                 if (!commandSequence(&cmd))
                     return false;
 
-                _debugMsg(F("powerSequence: loaded (power = %02X)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, pwr);
+                ESP_LOGV(TAG, "powerSequence: loaded (power = %02X)", pwr);
                 return true;
             }
 
@@ -3629,7 +3616,7 @@ namespace esphome
             {
                 if (data.size() == 0)
                 {
-                    _debugMsg(F("sendTestPacket: no data to send."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "sendTestPacket: no data to send.");
                     return false;
                 }
                 // if (data.size() > AC_BUFFER_SIZE) return false;
@@ -3637,7 +3624,7 @@ namespace esphome
                 // нет смысла в отправке, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("sendTestPacket: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "sendTestPacket: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
 
@@ -3651,7 +3638,7 @@ namespace esphome
                     // всё, что не влезет в буфер - игнорируем
                     if (i >= AC_BUFFER_SIZE)
                     {
-                        _debugMsg(F("sendTestPacket: buffer size =  %02d, data length = %02d. Extra data was omitted."), ESPHOME_LOG_LEVEL_ERROR, __LINE__, AC_BUFFER_SIZE, data.size());
+                        ESP_LOGE(TAG, "sendTestPacket: buffer size = %d, data length = %zu. Extra data was omitted.", AC_BUFFER_SIZE, data.size());
                         break;
                     }
                     // что влезает - копируем в буфер
@@ -3674,7 +3661,7 @@ namespace esphome
                 _outTestPacket.crc = (packet_crc_t *)&(_outTestPacket.data[AC_HEADER_SIZE + _outTestPacket.header->body_length]);
                 _setCRC16(&_outTestPacket);
 
-                _debugMsg(F("sendTestPacket: test packet loaded:"), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                ESP_LOGW(TAG, "sendTestPacket: test packet loaded:");
                 _debugPrintPacket(&_outTestPacket, ESPHOME_LOG_LEVEL_WARN, __LINE__);
 
                 // ниже блок добавления отправки пакета в последовательность команд
@@ -3682,19 +3669,19 @@ namespace esphome
                 // есть ли место на запрос в последовательности команд?
                 if (_getFreeSequenceSpace() < 1)
                 {
-                    _debugMsg(F("sendTestPacket: not enough space in command sequence. Sequence steps doesn't loaded."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "sendTestPacket: not enough space in command sequence. Sequence steps doesn't loaded.");
                     return false;
                 }
 
                 /*************************************** sendTestPacket request ***********************************************/
                 if (!_addSequenceFuncStep(&AirCon::sq_requestTestPacket))
                 {
-                    _debugMsg(F("sendTestPacket: sendTestPacket request sequence step fail."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "sendTestPacket: sendTestPacket request sequence step fail.");
                     return false;
                 }
                 /**************************************************************************************/
 
-                _debugMsg(F("sendTestPacket: loaded to sequence"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__);
+                ESP_LOGV(TAG, "sendTestPacket: loaded to sequence");
 
                 return true;
             }
@@ -3705,19 +3692,19 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("powerLimitationSetSequence: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "powerLimitationSetSequence: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
 
                 if (!this->_is_inverter)
                 { // если кондиционер не инверторный, то выходим
-                    _debugMsg(F("powerLimitationSetSequence: unsupported for noninverter AC."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "powerLimitationSetSequence: unsupported for noninverter AC.");
                     return false;
                 }
 
                 if (power_limit != this->_power_limitation_value_normalise(power_limit))
                 {
-                    _debugMsg(F("powerLimitationSetSequence: incorrect power limit value."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "powerLimitationSetSequence: incorrect power limit value.");
                     return false;
                 }
 
@@ -3735,11 +3722,11 @@ namespace esphome
 
                 if (set_on)
                 {
-                    _debugMsg(F("powerLimitationSetSequence: loaded (state = %02X, power limit = %02X)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, cmd.power_lim_state, power_limit);
+                    ESP_LOGV(TAG, "powerLimitationSetSequence: loaded (state = %02X, power limit = %02X)", cmd.power_lim_state, power_limit);
                 }
                 else
                 {
-                    _debugMsg(F("powerLimitationSetSequence: loaded (power limit = %02X)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, power_limit);
+                    ESP_LOGV(TAG, "powerLimitationSetSequence: loaded (power limit = %02X)", power_limit);
                 }
                 return true;
             }
@@ -3750,13 +3737,13 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("powerLimitationOnOffSequence: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "powerLimitationOnOffSequence: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
 
                 if (!this->_is_inverter)
                 {
-                    _debugMsg(F("powerLimitationOnSequence: unsupported for noninverter AC."), ESPHOME_LOG_LEVEL_WARN, __LINE__);
+                    ESP_LOGW(TAG, "powerLimitationOnSequence: unsupported for noninverter AC.");
                     return false; // если кондиционер не инверторный, то выходим
                 }
 
@@ -3775,7 +3762,7 @@ namespace esphome
                 if (!commandSequence(&cmd))
                     return false;
 
-                _debugMsg(F("powerLimitationOnOffSequence: loaded (state = %02X)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, cmd.power_lim_state);
+                ESP_LOGV(TAG, "powerLimitationOnOffSequence: loaded (state = %02X)", cmd.power_lim_state);
                 return true;
             }
 
@@ -3824,7 +3811,7 @@ namespace esphome
                     return AC_VLOUVER_FRONTEND_BOTTOM;
 
                 default:
-                    _debugMsg(F("AUXvlouverToVlouverFrontend: unknown vertical louver state = %u"), ESPHOME_LOG_LEVEL_DEBUG, __LINE__, _current_ac_state.louver.louver_v);
+                    ESP_LOGD(TAG, "AUXvlouverToVlouverFrontend: unknown vertical louver state = %u", vLouver);
                     return AC_VLOUVER_FRONTEND_STOP;
                 }
             }
@@ -3862,7 +3849,7 @@ namespace esphome
                     return AC_LOUVERV_SWING_BOTTOM;
 
                 default:
-                    _debugMsg(F("vlouverFrontendToAUXvlouver: unknown vertical louver state = %u"), ESPHOME_LOG_LEVEL_DEBUG, __LINE__, _current_ac_state.louver.louver_v);
+                    ESP_LOGD(TAG, "vlouverFrontendToAUXvlouver: unknown vertical louver state = %u", vLouver);
                     return AC_LOUVERV_OFF;
                 }
             }
@@ -3873,7 +3860,7 @@ namespace esphome
                 // нет смысла в последовательности, если нет коннекта с кондиционером
                 if (!get_has_connection())
                 {
-                    _debugMsg(F("setVLouverSequence: no pings from HVAC. It seems like no AC connected."), ESPHOME_LOG_LEVEL_ERROR, __LINE__);
+                    ESP_LOGE(TAG, "setVLouverSequence: no pings from HVAC. It seems like no AC connected.");
                     return false;
                 }
                 if (vLouver == AC_LOUVERV_UNTOUCHED)
@@ -3890,7 +3877,7 @@ namespace esphome
                 if (!commandSequence(&cmd))
                     return false;
 
-                _debugMsg(F("setVLouverSequence: loaded (vLouver = %02X)"), ESPHOME_LOG_LEVEL_VERBOSE, __LINE__, vLouver);
+                ESP_LOGV(TAG, "setVLouverSequence: loaded (vLouver = %02X)", vLouver);
                 return true;
             }
 
@@ -3947,7 +3934,7 @@ namespace esphome
             {
 #if defined(PRESETS_SAVING)
                 load_presets_result = storage.load(global_presets); // читаем все пресеты из флеша
-                _debugMsg(F("Preset base read from NVRAM, result %02d."), ESPHOME_LOG_LEVEL_WARN, __LINE__, load_presets_result);
+                ESP_LOGW(TAG, "Preset base read from NVRAM, result %02d.", load_presets_result);
 #endif
 
                 // заполнение шаблона параметров отображения виджета
@@ -4032,7 +4019,7 @@ namespace esphome
                 // проверка потери связи с кондиционером при длительном отсутствии пингов
                 if (_has_connection && (millis() - _last_ping_ms > Constants::AC_CONNECTION_TIMEOUT_MS))
                 {
-                    _debugMsg(F("Connection lost: no pings from HVAC for %" PRIu32 " ms."), ESPHOME_LOG_LEVEL_WARN, __LINE__, millis() - _last_ping_ms);
+                    ESP_LOGW(TAG, "Connection lost: no pings from HVAC for %" PRIu32 " ms.", millis() - _last_ping_ms);
                     _has_connection = false;
                     _startupSequenceComplete = false;
                     _clearSequence();
