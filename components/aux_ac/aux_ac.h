@@ -788,6 +788,21 @@ namespace esphome
             bool _has_big_status = false;
             uint32_t _timer_inv_ms = 0;
 
+            struct ClimateStateSnapshot
+            {
+                bool valid{false};
+                ClimateMode mode{climate::CLIMATE_MODE_OFF};
+                climate::ClimateAction action{climate::CLIMATE_ACTION_IDLE};
+                optional<ClimateFanMode> fan_mode{};
+                std::string custom_fan_mode{};
+                optional<ClimatePreset> preset{};
+                std::string custom_preset{};
+                ClimateSwingMode swing_mode{climate::CLIMATE_SWING_OFF};
+                float target_temperature{NAN};
+                float current_temperature{NAN};
+            };
+            ClimateStateSnapshot _last_published_climate{};
+
             ClimateModeMask _supported_modes{};
             ClimateSwingModeMask _supported_swing_modes{};
             ClimatePresetMask _supported_presets{};
@@ -1093,6 +1108,7 @@ namespace esphome
             bool hasSequence() const;
 
             // публикует значение сенсора только при первом получении или фактическом изменении
+            void _publish_climate_if_changed();
             static void _publish_sensor_if_changed(esphome::sensor::Sensor *s, float value);
 
             static void _publish_binary_if_changed(esphome::binary_sensor::BinarySensor *s, bool value);

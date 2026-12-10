@@ -1468,6 +1468,7 @@ namespace esphome
             _has_small_status = false;
             _has_big_status = false;
             _timer_inv_ms = 0;
+            _last_published_climate = ClimateStateSnapshot{};
 #ifdef USE_SWITCH
             switch_display_published_ = false;
             switch_power_limit_published_ = false;
@@ -1591,6 +1592,43 @@ namespace esphome
         bool AirCon::hasSequence() const
         {
             return (_sequence_count > 0);
+        }
+
+        void AirCon::_publish_climate_if_changed()
+        {
+            auto float_eq = [](float a, float b) {
+                return (std::isnan(a) && std::isnan(b)) || (a == b);
+            };
+            std::string cur_cfm = this->has_custom_fan_mode() ? std::string(this->get_custom_fan_mode()) : std::string();
+            std::string cur_cp = this->has_custom_preset() ? std::string(this->get_custom_preset()) : std::string();
+
+            const auto &prev = _last_published_climate;
+            bool changed = !prev.valid ||
+                           prev.mode != this->mode ||
+                           prev.action != this->action ||
+                           prev.fan_mode != this->fan_mode ||
+                           prev.custom_fan_mode != cur_cfm ||
+                           prev.preset != this->preset ||
+                           prev.custom_preset != cur_cp ||
+                           prev.swing_mode != this->swing_mode ||
+                           !float_eq(prev.target_temperature, this->target_temperature) ||
+                           !float_eq(prev.current_temperature, this->current_temperature);
+
+            if (!changed)
+                return;
+
+            _last_published_climate.valid = true;
+            _last_published_climate.mode = this->mode;
+            _last_published_climate.action = this->action;
+            _last_published_climate.fan_mode = this->fan_mode;
+            _last_published_climate.custom_fan_mode = cur_cfm;
+            _last_published_climate.preset = this->preset;
+            _last_published_climate.custom_preset = cur_cp;
+            _last_published_climate.swing_mode = this->swing_mode;
+            _last_published_climate.target_temperature = this->target_temperature;
+            _last_published_climate.current_temperature = this->current_temperature;
+
+            this->publish_state();
         }
 
         void AirCon::_publish_sensor_if_changed(esphome::sensor::Sensor *s, float value)
@@ -1905,7 +1943,7 @@ namespace esphome
 
         void AirCon::publish_all_states()
         {
-            this->publish_state();
+            this->_publish_climate_if_changed();
 
             if (_has_big_status)
             {
